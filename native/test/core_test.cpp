@@ -20,9 +20,11 @@ int main() {
 
   // JSON: 페이지가 보내는 메시지
   {
+    // (MSVC 는 매크로 인자 안의 raw 문자열을 제대로 다루지 못하므로 변수에 먼저 담는다)
+    const std::string text =
+        R"({"id":7,"name":"gmTheme","args":[1250068,64,[0,120.5,300,800],false]})";
     Json m;
-    CHECK(Json::Parse(
-        R"({"id":7,"name":"gmTheme","args":[1250068,64,[0,120.5,300,800],false]})", &m));
+    CHECK(Json::Parse(text, &m));
     CHECK(m.find("id")->as_number() == 7);
     CHECK(m.find("name")->as_string() == "gmTheme");
     const Json& args = *m.find("args");
@@ -35,8 +37,9 @@ int main() {
   }
   // JSON: 문자열 이스케이프와 한글
   {
+    const std::string text = R"(["a\"b\\c\n", "\ud55c\uae00", "\ud83d\ude00", "한글"])";
     Json m;
-    CHECK(Json::Parse(R"(["a\"b\\c\n", "\ud55c\uae00", "\ud83d\ude00", "한글"])", &m));
+    CHECK(Json::Parse(text, &m));
     CHECK(m.at(0).as_string() == "a\"b\\c\n");
     CHECK(m.at(1).as_string() == "한글");
     CHECK(m.at(2).as_string() == "\xF0\x9F\x98\x80");
@@ -57,18 +60,19 @@ int main() {
   }
   // JSON: 설정 파일 (Flutter 의 shared_preferences.json 과 같은 모양)
   {
-    Json prefs;
-    CHECK(Json::Parse(
+    const std::string text =
         R"({"flutter.closeToTray":true,"flutter.x":100.0,"flutter.w":1100.5,)"
-        R"("flutter.count":3,"flutter.pageChrome":["4279440148","64.0"]})",
-        &prefs));
+        R"("flutter.count":3,"flutter.pageChrome":["4279440148","64.0"]})";
+    const std::string expected =
+        R"({"flutter.closeToTray":true,"flutter.x":250.0,"flutter.w":1100.5,)"
+        R"("flutter.count":3,"flutter.pageChrome":["4279440148","64.0"],)"
+        R"("flutter.alwaysOnTop":false})";
+    Json prefs;
+    CHECK(Json::Parse(text, &prefs));
     prefs.set("flutter.x", Json::Number(250));
     prefs.set("flutter.alwaysOnTop", Json::Bool(false));
     const std::string out = prefs.Dump();
-    CHECK(out ==
-          R"({"flutter.closeToTray":true,"flutter.x":250.0,"flutter.w":1100.5,)"
-          R"("flutter.count":3,"flutter.pageChrome":["4279440148","64.0"],)"
-          R"("flutter.alwaysOnTop":false})");
+    CHECK(out == expected);
     CHECK(Json::Number(0.1).Dump() == "0.1");
     CHECK(Json::Number(-12).Dump() == "-12.0");
     CHECK(Json::Number(1234.5678).Dump() == "1234.5678");
