@@ -1,0 +1,53 @@
+// CMake 가 경로와 버전을 채워 빌드 폴더에 app.rc 로 만든다.
+#pragma code_page(65001)
+#include <winver.h>
+#include "resource.h"
+
+IDI_APP   ICON "@GM_WEBVIEW_DIR@/windows/runner/resources/app_icon.ico"
+IDI_TRAY  ICON "@GM_WEBVIEW_DIR@/assets/tray.ico"
+111       ICON "@GM_WEBVIEW_DIR@/assets/badge/1.ico"
+112       ICON "@GM_WEBVIEW_DIR@/assets/badge/2.ico"
+113       ICON "@GM_WEBVIEW_DIR@/assets/badge/3.ico"
+114       ICON "@GM_WEBVIEW_DIR@/assets/badge/4.ico"
+115       ICON "@GM_WEBVIEW_DIR@/assets/badge/5.ico"
+116       ICON "@GM_WEBVIEW_DIR@/assets/badge/6.ico"
+117       ICON "@GM_WEBVIEW_DIR@/assets/badge/7.ico"
+118       ICON "@GM_WEBVIEW_DIR@/assets/badge/8.ico"
+119       ICON "@GM_WEBVIEW_DIR@/assets/badge/9.ico"
+IDI_BADGE_9PLUS ICON "@GM_WEBVIEW_DIR@/assets/badge/9plus.ico"
+
+// 페이지 스크립트는 macOS(Flutter) 앱과 같은 파일을 쓴다. host.js 만 이 앱의 것이다.
+IDR_JS_HOST           RCDATA "@GM_NATIVE_DIR@/js/host.js"
+IDR_JS_THEME          RCDATA "@GM_WEBVIEW_DIR@/assets/js/theme.js"
+IDR_JS_NOTIFICATION   RCDATA "@GM_WEBVIEW_DIR@/assets/js/notification.js"
+IDR_JS_CONTEXT_MENU   RCDATA "@GM_WEBVIEW_DIR@/assets/js/context_menu.js"
+IDR_JS_LIVE_TEXT      RCDATA "@GM_WEBVIEW_DIR@/assets/js/live_text.js"
+IDR_JS_CONTACT_NUMBER RCDATA "@GM_WEBVIEW_DIR@/assets/js/contact_number.js"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @GM_VERSION_MAJOR@,@GM_VERSION_MINOR@,@GM_VERSION_PATCH@,0
+ PRODUCTVERSION @GM_VERSION_MAJOR@,@GM_VERSION_MINOR@,@GM_VERSION_PATCH@,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041204b0"
+        BEGIN
+            VALUE "CompanyName", "chowonki\0"
+            VALUE "FileDescription", "Google 메시지 웹\0"
+            VALUE "FileVersion", "@GM_VERSION@\0"
+            VALUE "InternalName", "GoogleMessagesWeb\0"
+            VALUE "OriginalFilename", "GoogleMessagesWeb.exe\0"
+            VALUE "ProductName", "Google 메시지 웹\0"
+            VALUE "ProductVersion", "@GM_VERSION@\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x412, 1200
+    END
+END
