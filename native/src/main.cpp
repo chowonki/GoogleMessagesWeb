@@ -1160,7 +1160,7 @@ void OnHostMessage(HWND hwnd, WPARAM command) {
       ::PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
       return;
     case kHostToggleMaximize:
-      ::PostMessageW(hwnd, WM_SYSCOMMAND, ::IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+      ::ShowWindow(hwnd, ::IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
       return;
     case kHostClose:
       ::PostMessageW(hwnd, WM_CLOSE, 0, 0);

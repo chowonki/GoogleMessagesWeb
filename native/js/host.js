@@ -333,12 +333,7 @@
     if (isEdge(zone)) {
       call('gmHost', 'resize', zone);
     } else if (zone === 'drag') {
-      if (e.detail === 2) {
-        dragFrom = null;
-        call('gmHost', 'toggleMaximize');
-      } else {
-        dragFrom = { x: e.clientX, y: e.clientY };
-      }
+      dragFrom = { x: e.clientX, y: e.clientY };
     } else {
       pressed = zone;
       hideTip();
@@ -356,7 +351,13 @@
     call('gmHost', zone === 'min' ? 'minimize' : zone === 'max' ? 'toggleMaximize' : 'close');
   }, true);
 
-  for (const type of ['click', 'dblclick', 'auxclick', 'contextmenu']) {
+  // 손잡이를 두 번 누르면 최대화하거나 이전 크기로 되돌린다.
+  // (단추를 뗀 뒤에 한다: 누르고 있는 동안에는 Windows 가 창 크기 바꾸기를 받아 주지 않는다)
+  window.addEventListener('dblclick', (e) => {
+    if (claim(e) === 'drag' && e.button === 0) call('gmHost', 'toggleMaximize');
+  }, true);
+
+  for (const type of ['click', 'auxclick', 'contextmenu']) {
     window.addEventListener(type, claim, true);
   }
 
