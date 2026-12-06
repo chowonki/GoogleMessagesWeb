@@ -3,7 +3,7 @@
 #include <winver.h>
 #include "resource.h"
 
-IDI_APP   ICON "@GM_WEBVIEW_DIR@/windows/runner/resources/app_icon.ico"
+IDI_APP   ICON "@GM_NATIVE_DIR@/res/app_icon.ico"
 IDI_TRAY  ICON "@GM_WEBVIEW_DIR@/assets/tray.ico"
 111       ICON "@GM_WEBVIEW_DIR@/assets/badge/1.ico"
 112       ICON "@GM_WEBVIEW_DIR@/assets/badge/2.ico"

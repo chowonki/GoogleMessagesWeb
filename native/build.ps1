@@ -2,7 +2,7 @@
 #   native\dist\GoogleMessagesWeb-Portable\
 #     GoogleMessagesWeb.exe   프로그램 (이 파일 하나가 전부다)
 #     Data\                   설정·로그인 정보 (처음에는 비어 있다)
-#   native\dist\GoogleMessagesWeb-Native-Portable-<버전>.zip
+#   native\dist\GoogleMessagesWeb-Portable-<버전>.zip
 # 필요한 것: Visual Studio 2022 (C++ 데스크톱 개발), CMake 3.20 이상.
 #   native\build.ps1            빌드 + 테스트 + zip
 #   native\build.ps1 -Arch arm64
@@ -37,7 +37,7 @@ New-Item -ItemType Directory -Force $root, (Join-Path $root 'Data') | Out-Null
 Copy-Item $exe $root
 
 $suffix = if ($Arch -eq 'x64') { '' } else { "-$Arch" }
-$zip = Join-Path $dist "GoogleMessagesWeb-Native-Portable-$version$suffix.zip"
+$zip = Join-Path $dist "GoogleMessagesWeb-Portable-$version$suffix.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 # 폴더째 넣는다 (빈 Data 폴더도 들어간다)
