@@ -1024,7 +1024,9 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
       Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
           [](HRESULT, LPCWSTR) -> HRESULT {
             Trace("scripts registered");
-            g_webview->Navigate(kHomeUrl);
+            // (시험용: 기록을 켰을 때만, 처음 여는 주소를 바꿔 오류 화면을 볼 수 있다)
+            const std::wstring first = g_tracing ? EnvVar(L"GM_TRACE_URL") : L"";
+            g_webview->Navigate(first.empty() ? kHomeUrl : first.c_str());
             return S_OK;
           })
           .Get());

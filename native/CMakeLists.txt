@@ -87,3 +87,8 @@ target_compile_options(core_test PRIVATE /utf-8)
 target_link_libraries(GoogleMessagesWeb PRIVATE
   "${GM_WEBVIEW2_DIR}/build/native/${GM_ARCH}/WebView2LoaderStatic.lib"
   dwmapi shcore shlwapi version runtimeobject WindowsApp)
+
+# 이미지 글자 인식만 따로 확인하는 프로그램 (test/smoke.ps1 이 쓴다)
+add_executable(ocr_test test/ocr_test.cpp src/ocr.cpp src/core.cpp)
+target_compile_options(ocr_test PRIVATE /utf-8 /W3 /EHsc)
+target_link_libraries(ocr_test PRIVATE runtimeobject WindowsApp)

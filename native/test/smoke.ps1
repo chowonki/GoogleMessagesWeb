@@ -67,6 +67,11 @@ function Move-To($p) { [W]::SetCursorPos($p.X, $p.Y) | Out-Null; [W]::mouse_even
 function Down { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 120 }
 function Up { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 300 }
 function Click($p) { Move-To $p; Start-Sleep -Milliseconds 300; Down; Up }
+function Double-Click($p) {
+    Move-To $p; Start-Sleep -Milliseconds 300
+    foreach ($flag in 2, 4, 2, 4) { [W]::mouse_event($flag, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+    Start-Sleep -Milliseconds 300
+}
 function Drag($from, [int]$dx, [int]$dy) {
     Move-To $from; Start-Sleep -Milliseconds 300; Down
     for ($i = 1; $i -le 10; $i++) {
@@ -105,10 +110,19 @@ try {
     $spans = @()
     if ($chrome -match 'spans=([0-9,]+)') { $spans = $Matches[1].Split(',') | ForEach-Object { [int]$_ } }
     if ($spans.Count -ge 2) {
+        # (왼쪽으로 옮긴다: 오른쪽으로 옮기면 창 단추가 화면 밖으로 나가 누를 수 없다)
         $before = Rect $h
-        Drag (At $h ([int](($spans[0] + $spans[1]) / 2)) 20) 60 40
+        Drag (At $h ([int](($spans[0] + $spans[1]) / 2)) 20) -60 40
         $after = Rect $h
-        Check 'drag header moves window' (($after.L - $before.L) -ge 40 -and ($after.T - $before.T) -ge 25) "dx=$($after.L - $before.L) dy=$($after.T - $before.T)"
+        Check 'drag header moves window' (($before.L - $after.L) -ge 40 -and ($after.T - $before.T) -ge 25) "dx=$($after.L - $before.L) dy=$($after.T - $before.T)"
+
+        # 머리말을 두 번 누르면 최대화, 다시 두 번 누르면 원래대로
+        Double-Click (At $h ([int](($spans[0] + $spans[1]) / 2)) 20)
+        Check 'double-click header maximizes' (Wait-Until { [W]::IsZoomed($h) } 5)
+        Start-Sleep -Seconds 1
+        Double-Click (At $h ([int](($spans[0] + $spans[1]) / 2)) 20)
+        Check 'double-click header restores' (Wait-Until { -not [W]::IsZoomed($h) } 5)
+        Start-Sleep -Seconds 1
     } else {
         Check 'header has an empty span to drag' $false
     }
@@ -138,6 +152,8 @@ try {
     Check 'close button hides to tray' (Wait-Until { -not [W]::IsWindowVisible($h) } 5)
     Check 'still running in tray' (-not $app.HasExited)
 
+    $saved = Rect $h
+
     # 한 번 더 실행하면 실행 중인 앱의 창이 다시 열린다
     Start-Process $exe -Wait
     Check 'second launch shows the window' (Wait-Until { [W]::IsWindowVisible($h) } 5)
@@ -151,7 +167,53 @@ try {
     if (-not $app.HasExited) { Shot '9-leftover'; $app.Kill() }
     Write-Host '--- trace'
     Trace-Lines | ForEach-Object { Write-Host $_ }
-    if (Test-Path $traceFile) { Copy-Item $traceFile (Join-Path $out 'trace.log') }
+}
+
+# 다시 실행하면 창이 같은 자리에 뜬다. 페이지를 불러오지 못하면 오류 화면이 뜨고,
+# 거기서도 창 단추가 동작한다 (없는 주소로 시작해 본다).
+if (Test-Path $traceFile) { Move-Item $traceFile (Join-Path $out 'trace-1.log') -Force }
+$env:GM_TRACE_URL = 'https://gm-smoke-test-no-such-host.google.com/'
+$app = Start-Process $exe -PassThru
+try {
+    Check 'window appears again' (Wait-Until { (Win) -ne [IntPtr]::Zero -and [W]::IsWindowVisible((Win)) } 20)
+    $h = Win
+    $r = Rect $h
+    Check 'window position restored' ([Math]::Abs($r.L - $saved.L) -le 2 -and [Math]::Abs($r.T - $saved.T) -le 2 -and [Math]::Abs($r.R - $saved.R) -le 2 -and [Math]::Abs($r.B - $saved.B) -le 2) "$($saved.L),$($saved.T),$($saved.R),$($saved.B) -> $($r.L),$($r.T),$($r.R),$($r.B)"
+    Check 'failed load is detected' (Wait-Until { (Trace-Lines) -match 'navigation completed: ok=0' } 60)
+    $shown = Wait-Until { ((Trace-Lines) -join "`n") -match '(?s)navigation completed: ok=0.*page chrome: ' } 20
+    Check 'error page talks to the app' $shown
+    Start-Sleep -Seconds 2
+    [W]::SetForegroundWindow($h) | Out-Null
+    Move-To (At $h -15 15); Start-Sleep -Seconds 1
+    Shot '5-error-page'
+    Click (At $h -15 15)
+    Check 'close button works on the error page' (Wait-Until { -not [W]::IsWindowVisible($h) } 5)
+    Start-Process $exe -ArgumentList '--quit' -Wait
+    Check '--quit ends the app again' (Wait-Until { $app.HasExited } 10)
+} finally {
+    if (-not $app.HasExited) { Shot '9-leftover-2'; $app.Kill() }
+    Write-Host '--- trace'
+    Trace-Lines | ForEach-Object { Write-Host $_ }
+    if (Test-Path $traceFile) { Copy-Item $traceFile (Join-Path $out 'trace-2.log') -Force }
+}
+
+# 이미지 글자 인식: 글자를 그린 그림을 만들어 읽혀 본다
+$ocrTest = Join-Path $native 'build\x64\Release\ocr_test.exe'
+$png = Join-Path $out 'ocr-input.png'
+$bmp = New-Object System.Drawing.Bitmap 640, 160
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.Clear([System.Drawing.Color]::White)
+$font = New-Object System.Drawing.Font 'Arial', 40
+$g.DrawString('Hello 010-1234-5678', $font, [System.Drawing.Brushes]::Black, 20, 40)
+$bmp.Save($png); $g.Dispose(); $bmp.Dispose()
+$ocr = (& $ocrTest $png | Out-String).Trim()
+Write-Host "ocr: $ocr"
+Check 'ocr returns a result' ($ocr -match '^\{"ok":(true|false)')
+if ($ocr -match '"ok":true') {
+    $text = ([regex]::Matches($ocr, '"t":"([^"]*)"') | ForEach-Object { $_.Groups[1].Value }) -join ''
+    Check 'ocr reads the text' ($text -match '1234' -and $ocr -match '"w":640,"h":160') $text
+} else {
+    Write-Host 'SKIP  ocr reads the text  (no OCR language on this machine)' -ForegroundColor Yellow
 }
 
 $prefs = Join-Path $root 'Data\shared_preferences.json'
