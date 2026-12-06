@@ -5,6 +5,7 @@
 | 경로 | 내용 |
 |---|---|
 | [`webview/`](webview/) | 앱 본체. 기능·구조·빌드 방법은 [webview/README.md](webview/README.md) 참고 |
+| [`native/`](native/) | Windows 네이티브(C++) 앱. Flutter 없이 Win32 + WebView2 로 만든 포터블 버전. [native/README.md](native/README.md) 참고 |
 | `packages/local_notifier` | Windows 알림 패키지 사본 |
 | `packages/flutter_inappwebview_windows` | 링크 주소 미리보기(상태 표시줄)를 끄도록 한 줄 고친 WebView 플러그인 사본 |
 
