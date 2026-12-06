@@ -760,6 +760,7 @@ void RecognizeAsync(long long id, const std::string& data_url) {
 
 std::string OnHostCommand(const gm::Json& args) {
   const std::string& action = args.at(0).as_string();
+  if (action != "state") Trace("host: " + action);
   WPARAM command = 0;
   if (action == "state") {
     return std::string("{\"maximized\":") + (g_maximized ? "true" : "false") + "}";
