@@ -17,7 +17,7 @@ using System.Runtime.InteropServices;
 public static class W {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, IntPtr title);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
@@ -52,7 +52,7 @@ function Wait-Until([scriptblock]$cond, [int]$seconds) {
     while ((Get-Date) -lt $end) { if (& $cond) { return $true }; Start-Sleep -Milliseconds 250 }
     return $false
 }
-function Win { [W]::FindWindowW('GoogleMessagesWebWindow', $null) }
+function Win { [W]::FindWindowW('GoogleMessagesWebWindow', [IntPtr]::Zero) }
 function Rect($h) { $r = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null; $r }
 # 창 안의 (x, y). x 가 음수면 오른쪽 끝에서부터 센다.
 function At($h, [int]$x, [int]$y) {
