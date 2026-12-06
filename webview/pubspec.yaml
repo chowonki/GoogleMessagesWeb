@@ -28,11 +28,6 @@ dependencies:
   ffi: ^2.1.3
   package_info_plus: ^10.2.2
 
-# 상태 표시줄(주소 미리보기)을 끄도록 한 줄 고친 플러그인 사본
-dependency_overrides:
-  flutter_inappwebview_windows:
-    path: ../packages/flutter_inappwebview_windows
-
 dev_dependencies:
   flutter_lints: ^4.0.0
 
@@ -44,4 +39,3 @@ flutter:
     - assets/app_icon.png
     - assets/badge/
     - assets/js/
-    - assets/ocr/gm_ocr.exe

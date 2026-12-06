@@ -1,15 +1,15 @@
-name: Windows native (C++)
+name: Windows (C++)
 
 # native/ 의 C++ 앱을 빌드해 포터블 zip 을 만들고, 실제로 띄워서 확인한다.
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     paths:
       - '.github/workflows/windows-native.yml'
       - 'native/**'
       - 'webview/assets/**'
       - 'webview/pubspec.yaml'
-      - 'webview/windows/runner/resources/**'
       - 'packages/local_notifier/windows/**'
 
 permissions:
@@ -24,11 +24,6 @@ jobs:
       - name: Build portable zip
         shell: pwsh
         run: ./native/build.ps1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: GoogleMessagesWeb-Native-Portable
-          path: native/dist/GoogleMessagesWeb-Native-Portable-*.zip
-          if-no-files-found: error
       - name: Smoke test
         shell: pwsh
         run: ./native/test/smoke.ps1
@@ -38,3 +33,9 @@ jobs:
           name: smoke-test
           path: native/dist/smoke/
           if-no-files-found: ignore
+      # 시험을 통과한 것만 올린다 (릴리스가 이 파일을 쓴다)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GoogleMessagesWeb-Windows
+          path: native/dist/GoogleMessagesWeb-Portable-*.zip
+          if-no-files-found: error

@@ -38,7 +38,7 @@ Flutter 앱과 달라진 점:
   실제 동작(최소화, 이동, 크기 조절)만 앱에 요청합니다.
 - 페이지 스크립트는 `window.flutter_inappwebview.callHandler(…)` 를 그대로 부릅니다. `host.js` 가 이것을
   WebView2 메시지로 바꿔 줍니다.
-- 이미지 글자 인식에 보조 프로그램(`gm_ocr.exe`)을 쓰지 않습니다.
+- 이미지 글자 인식에 보조 프로그램을 따로 두지 않고 앱 안에서 처리합니다.
 - 알림 바로 가기가 다른 곳(옮기기 전의 폴더, 예전 앱)을 가리키면 지금 실행 중인 파일로 고칩니다.
 
 ## 빌드
@@ -49,8 +49,9 @@ Flutter 앱과 달라진 점:
 powershell -ExecutionPolicy Bypass -File native\build.ps1
 ```
 
-결과는 `native\dist\GoogleMessagesWeb-Native-Portable-<버전>.zip` 입니다. 버전은 `webview/pubspec.yaml` 의 `version` 을 따릅니다.
-`native/` 나 페이지 스크립트가 바뀌어 올라오면 `Windows native (C++)` 워크플로가 같은 zip 을 만들어 Actions 화면에 올립니다.
+결과는 `native\dist\GoogleMessagesWeb-Portable-<버전>.zip` 입니다. 버전은 `webview/pubspec.yaml` 의 `version` 을 따릅니다.
+`native/` 나 페이지 스크립트가 바뀌어 올라오면 `Windows (C++)` 워크플로가 같은 zip 을 만들고 앱을 띄워 확인한 뒤 Actions 화면에 올립니다.
+릴리스에 올라가는 Windows 파일도 이 워크플로가 만듭니다 ([릴리스 방법](../webview/README.md#릴리스)).
 
 `core.cpp` 테스트는 Windows 가 아니어도 돌릴 수 있습니다.
 

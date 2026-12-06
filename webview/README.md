@@ -3,6 +3,9 @@
 [Google 메시지 웹 버전](https://messages.google.com/web/)을 시스템 WebView(Windows: WebView2, macOS: WKWebView)로 감싼
 데스크톱 앱입니다. Google 계정 로그인은 WebView 안에서 그대로 진행됩니다.
 
+Windows 앱은 [`../native/`](../native/) 의 C++ 프로그램이고, 이 폴더의 Flutter 프로그램은 macOS 앱을 만드는 데 씁니다.
+페이지 스크립트(`assets/js`)와 아이콘(`assets/`)은 두 앱이 함께 씁니다.
+
 ## 기능
 
 - **트레이**: 닫기 버튼으로 트레이에 숨기기, Windows 시작 시 자동 실행, 항상 위에 표시. 메뉴 맨 아래에 앱 버전 표시
@@ -30,54 +33,19 @@
 
 | 경로 | 내용 |
 |---|---|
-| `lib/main.dart` | 창·트레이·알림·배지, WebView 설정, OCR 보조 프로그램 호출 |
-| `lib/window_controls.dart` | Windows 창 단추, 위쪽 가장자리 크기 조절, 창 테두리 밝기 |
+| `lib/main.dart` | 창·메뉴 막대·알림·배지, WebView 설정 |
 | `assets/js/theme.js` | 머리말 색·높이 → 창 단추, 머리말을 끌어 창 옮기기 |
 | `assets/js/notification.js` | 웹 알림 → 앱 연결 |
 | `assets/js/context_menu.js` | 우클릭 → ⋮ 메뉴 |
 | `assets/js/live_text.js` | 라이브 텍스트, 이미지 확대 보기 |
 | `assets/js/contact_number.js` | 저장된 연락처 이름 아래에 전화번호 표시 |
-| `ocr/GmOcr.cs` | 이미지 글자 인식 보조 프로그램 소스 (`assets/ocr/gm_ocr.exe` 로 빌드) |
-| `windows/runner/` | 다크 모드 메뉴 |
 | `macos/Runner/AppDelegate.swift` | 이미지 글자 인식(Vision), Dock 아이콘 다시 열기·튕김 |
 | `tools/build_macos.sh` | macOS 빌드·서명·.dmg 만들기 |
-| `../packages/flutter_inappwebview_windows` | 상태 표시줄을 끄도록 한 줄 고친 플러그인 사본 |
+| `../native/` | Windows 앱 |
 
 ## 빌드 (Windows)
 
-필요한 것: Flutter, Visual Studio(C++ 데스크톱), Inno Setup 6.
-
-```powershell
-# 1) OCR 보조 프로그램 (GmOcr.cs 를 고쳤을 때만. Windows SDK 필요)
-powershell -ExecutionPolicy Bypass -File ocr\build.ps1
-
-# 2) 앱 — 증분 빌드는 WebView 플러그인에서 실패하므로 매번 build\windows 를 지운다.
-#    저장소 경로가 길면 MSB3501 로 실패하므로, 그때는 짧은 경로(mklink /J 로 만든 연결 등)에서 빌드한다
-Remove-Item -Recurse -Force build\windows -ErrorAction SilentlyContinue
-flutter build windows --release
-
-# 3) 설치 파일 → dist\GoogleMessagesWeb-Setup-<버전>.exe
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\windows.iss
-
-# 4) (선택) MSI → dist\GoogleMessagesWeb-<버전>.msi  (WiX 5: dotnet tool install --global wix --version 5.0.2)
-wix build installer\windows.wxs -arch x64 -d Version=<버전> -o dist\GoogleMessagesWeb-<버전>.msi
-
-# 5) (선택) 포터블 → dist\GoogleMessagesWeb-Portable-<버전>.zip
-powershell -ExecutionPolicy Bypass -File portable\build.ps1
-```
-
-포터블 버전은 설치 없이 압축만 풀어 쓰는 묶음입니다. `GoogleMessagesWeb.exe`(실행 파일), `App\`(프로그램),
-`Data\`(설정·로그인 정보) 로 이루어져 있고, 폴더째 옮기면 로그인 상태도 함께 옮겨집니다.
-`App\portable` 파일이 있으면 앱이 `%APPDATA%` 대신 `Data\` 를 씁니다(`lib/portable.dart`).
-다만 Windows 알림을 위한 시작 메뉴 바로 가기와, 트레이 메뉴에서 자동 실행을 켰을 때의 레지스트리 값은
-PC 쪽에 남습니다. 설치본과 포터블은 동시에 실행되지 않습니다(먼저 켠 쪽이 열립니다).
-
-MSI 는 회사 일괄 배포용입니다. 현재 사용자 범위로 `%LOCALAPPDATA%\Programs\GoogleMessagesWeb` 에 설치되고
-(exe 설치본과 다른 폴더), 시작 메뉴 바로 가기만 만듭니다. 자동 실행은 앱의 트레이 메뉴에서 켭니다.
-exe 로 설치했던 것을 MSI 로 바꾸려면 exe 설치본을 먼저 제거하세요.
-
-버전은 `pubspec.yaml` 의 `version` 과 `installer/windows.iss` 의 `AppVersion` 두 곳을 함께 올립니다.
-(`tools/release_windows.ps1` 은 `pubspec.yaml` 의 버전을 설치 파일에 넘기므로 둘이 달라도 릴리스 파일은 `pubspec.yaml` 을 따릅니다)
+[`../native/README.md`](../native/README.md) 를 보세요. Flutter 는 필요 없습니다.
 
 ## 빌드 (macOS)
 
@@ -92,27 +60,20 @@ tools/build_macos.sh --open   # 빌드 뒤 바로 실행
 
 ## 릴리스
 
-Windows 파일은 개발 PC에서, macOS 파일은 GitHub Actions 에서 빌드해 같은 릴리스에 올립니다.
+Windows 포터블 zip 과 macOS dmg 를 모두 GitHub Actions 가 빌드해 게시합니다. 개발 PC에서 할 일은 없습니다.
 
-1. `pubspec.yaml` 의 `version` (과 `installer/windows.iss` 의 `AppVersion`) 을 올린다.
+1. `pubspec.yaml` 의 `version` 을 올린다. (Windows 앱도 이 버전을 쓴다)
 2. `../.github/release-notes.md` 에 이번 릴리스 설명을 쓴다.
-3. main 에 합친다. `Release` 워크플로가 macOS dmg 를 빌드해 `v<버전>` 릴리스(초안)에 올린다.
-4. 개발 PC에서 main 을 받아 온 뒤 Windows 파일(exe·msi·포터블 zip)을 빌드해 올린다.
-   ```powershell
-   git switch main; git pull
-   powershell -ExecutionPolicy Bypass -File tools\release_windows.ps1
-   ```
-   3 과 4 는 순서가 바뀌어도 된다. 먼저 끝난 쪽이 초안을 만들고, exe 와 dmg 가 모두 모이면 게시된다.
-   이미 게시된 버전이면 둘 다 건너뛴다. 빌드만 하려면 `-NoUpload` 를 붙인다.
-   Inno Setup 6 이나 WiX 5 가 없으면 설치할지 묻고 설치한다(Inno Setup 은 winget, WiX 는 dotnet 도구).
-   묻지 않고 설치하려면 `-Yes` 를 붙인다. WiX 를 설치하지 않으면 MSI 만 빼고 만든다.
-   Flutter 가 없으면 설치 안내를 보여 주고 멈춘다.
+3. main 에 합친다. `Release` 워크플로가 두 파일을 빌드하고, Windows 앱을 실제로 띄워 확인한 뒤
+   `v<버전>` 릴리스를 게시한다.
+   - `GoogleMessagesWeb-Portable-<버전>.zip` (Windows)
+   - `GoogleMessagesWeb-<버전>.dmg` (macOS)
 
-`Windows installer` 워크플로는 Actions 화면에서 수동으로만 실행된다.
+이미 게시된 버전이면 건너뛴다. 빌드나 확인이 하나라도 실패하면 게시하지 않는다.
+Actions 화면에서 `Release` 를 수동으로 실행해도 된다.
 
 ## 참고
 
-- 실행 중인 앱은 `google_messages_web.exe --quit` 으로 끝낼 수 있습니다.
 - 시작·종료가 느릴 때는 환경 변수 `GM_TRACE=1` 로 실행하면 임시 폴더의 `gm_web_trace.log` 에 단계별 시간(ms)이
   남습니다. `GM_TRACE_QUIT_AFTER=<초>` 를 함께 주면 그 시간 뒤에 스스로 끝내 종료 시간을 잴 수 있습니다.
 - 안 읽은 개수 배지는 페이지 제목의 `(3)` 같은 표기를 읽습니다.

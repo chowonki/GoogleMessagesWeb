@@ -1,12 +1,8 @@
 name: Release
 
 # main 에 .github/release-notes.md 가 바뀐 커밋이 들어오면(또는 수동 실행하면)
-# webview/pubspec.yaml 의 버전으로 macOS 설치 파일(dmg)을 빌드해 v<버전> 릴리스에 올린다.
-# Windows 파일(exe·msi·포터블 zip)은 Actions 가 아니라 개발 PC에서 빌드해
-# webview/tools/release_windows.ps1 로 같은 릴리스에 올린다.
-#
-# 둘 중 먼저 끝난 쪽이 초안(draft) 릴리스를 만들고, 나중 쪽이 파일을 더한 뒤
-# Windows 설치 파일과 dmg 가 모두 있으면 게시한다. 이미 게시된 버전이면 건너뛴다.
+# webview/pubspec.yaml 의 버전으로 Windows 포터블 zip 과 macOS 설치 파일(dmg)을 빌드해
+# v<버전> 릴리스로 게시한다. 이미 게시된 버전이면 건너뛴다.
 on:
   workflow_dispatch:
   push:
@@ -40,13 +36,18 @@ jobs:
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
 
+  windows:
+    needs: version
+    if: needs.version.outputs.published == 'false'
+    uses: ./.github/workflows/windows-native.yml
+
   macos:
     needs: version
     if: needs.version.outputs.published == 'false'
     uses: ./.github/workflows/macos.yml
 
   release:
-    needs: [version, macos]
+    needs: [version, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -55,26 +56,28 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: GoogleMessagesWeb-*
           merge-multiple: true
-      - name: Add dmg to release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           ls -l dist
           tag="v$VERSION"
+          zip="dist/GoogleMessagesWeb-Portable-$VERSION.zip"
+          dmg="dist/GoogleMessagesWeb-$VERSION.dmg"
+          test -f "$zip" && test -f "$dmg"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.dmg --clobber
+            # 초안이 남아 있었다: 파일을 바꾸고 설명도 새로 넣는다
+            gh release upload "$tag" "$zip" "$dmg" --clobber
+            gh release edit "$tag" --draft=false --latest \
+              --title "Google 메시지 웹 v$VERSION" \
+              --notes-file .github/release-notes.md
           else
-            gh release create "$tag" dist/*.dmg --draft \
+            gh release create "$tag" "$zip" "$dmg" --latest \
               --target "$GITHUB_SHA" \
               --title "Google 메시지 웹 v$VERSION" \
               --notes-file .github/release-notes.md
           fi
-          assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
-          if echo "$assets" | grep -q "GoogleMessagesWeb-Setup-$VERSION.exe"; then
-            gh release edit "$tag" --draft=false --latest
-            echo "::notice::$tag 을 게시했습니다."
-          else
-            echo "::notice::$tag 초안에 dmg 를 올렸습니다. Windows 파일은 개발 PC에서 tools/release_windows.ps1 로 올리면 게시됩니다."
-          fi
+          echo "::notice::$tag 을 게시했습니다."
