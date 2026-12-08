@@ -27,6 +27,17 @@ jobs:
       - name: Smoke test
         shell: pwsh
         run: ./native/test/smoke.ps1
+      - name: Diagnose (temporary)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: ./native/test/diag.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diag
+          path: native/dist/diag/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always()
         with:
