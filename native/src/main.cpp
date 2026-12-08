@@ -1,5 +1,5 @@
 // Google 메시지 웹 버전(https://messages.google.com/web/)을 WebView2 로 감싼 Windows 앱.
-// Flutter 로 만든 앱(webview/)과 같은 기능을 Win32 로 직접 구현한 것이다.
+// (1.5 까지는 Flutter 로 만들었다. 설정 파일·프로필 위치·앱 ID 는 그때와 같게 둔다)
 //
 //   창      제목 표시줄 없이 페이지가 창 전체를 덮는다. 창 단추와 창 옮기기는 js/host.js 가
 //           페이지 안에서 처리하고, 실제 동작(최소화·이동·크기 조절)만 여기서 한다.

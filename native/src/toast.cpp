@@ -1,6 +1,6 @@
 #include "toast.h"
 
-// 알림은 Flutter 앱이 쓰던 것과 같은 라이브러리를 그대로 쓴다
+// 알림은 WinToast 라이브러리로 띄운다 (third_party/wintoast)
 #include "wintoastlib.h"
 
 #include <vector>

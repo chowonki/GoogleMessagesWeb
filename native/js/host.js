@@ -1,4 +1,4 @@
-// Windows 네이티브(C++) 앱과 페이지를 잇는다. 다른 스크립트(webview/assets/js)보다 먼저 들어간다.
+// Windows 네이티브(C++) 앱과 페이지를 잇는다. 같은 폴더의 다른 스크립트보다 먼저 들어간다.
 //
 // 1) 앱 호출: 다른 스크립트가 쓰는 window.flutter_inappwebview.callHandler(이름, …인자)를
 //    WebView2 의 메시지(chrome.webview.postMessage)로 바꿔 보내고, 앱의 답을 Promise 로 돌려준다.
