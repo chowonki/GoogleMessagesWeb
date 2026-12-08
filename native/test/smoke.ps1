@@ -160,6 +160,28 @@ try {
     Start-Sleep -Seconds 1
     Shot '4-reopened'
 
+    # WebView 의 프로세스가 죽어도 빈 화면에 멈추지 않고 페이지가 다시 뜬다
+    function Loaded { @(Trace-Lines | Where-Object { $_ -match 'navigation completed: ok=1' }).Count }
+    function WebViewProcs([string]$type) {
+        Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object {
+            $cmd = "$($_.CommandLine)"
+            if ($type) { $cmd -match "--type=$type" } else { $cmd -ne '' -and $cmd -notmatch '--type=' }
+        }
+    }
+    $n = Loaded
+    WebViewProcs 'renderer' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Check 'page reloads after renderer dies' (Wait-Until { (Loaded) -gt $n } 30)
+    $n = Loaded
+    $browsers = @(WebViewProcs '')
+    Check 'found the WebView browser process' ($browsers.Count -gt 0)
+    $browsers | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Check 'webview recreated after browser process dies' (Wait-Until { (Trace-Lines) -match 'webview: recreate' } 20)
+    Check 'page loads again after browser process dies' (Wait-Until { (Loaded) -gt $n } 60)
+    Check 'app still running' (-not $app.HasExited)
+    Start-Sleep -Seconds 2
+    [W]::SetForegroundWindow($h) | Out-Null
+    Shot '4b-recovered'
+
     # --quit 으로 끝내기
     Start-Process $exe -ArgumentList '--quit' -Wait
     Check '--quit ends the app' (Wait-Until { $app.HasExited } 10)
