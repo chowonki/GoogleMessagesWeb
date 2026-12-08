@@ -64,6 +64,7 @@ enum : UINT {
   WM_APP_HOST,                // 창 단추·끌기 (wParam: HostCommand)
   WM_APP_NAVIGATE,            // 주소 열기 (lParam: new std::wstring)
   WM_APP_UNAVAILABLE,         // WebView2 를 쓸 수 없다
+  WM_APP_RECREATE,            // WebView 를 새로 만든다 (브라우저 프로세스가 끝났다)
 };
 
 enum HostCommand : WPARAM {
@@ -76,7 +77,12 @@ enum HostCommand : WPARAM {
   kHostResizeTopRight,
 };
 
-enum : UINT_PTR { kTimerSaveBounds = 1, kTimerQuit = 2, kTimerProgress = 3 };
+enum : UINT_PTR {
+  kTimerSaveBounds = 1,
+  kTimerQuit = 2,
+  kTimerProgress = 3,
+  kTimerRecreate = 4,
+};
 
 enum : UINT {
   kMenuShow = 1,
@@ -251,6 +257,10 @@ Settings g_settings;
 
 ComPtr<ICoreWebView2Controller> g_controller;
 ComPtr<ICoreWebView2> g_webview;
+// WebView 를 한 번이라도 띄웠는지 (그 뒤의 실패는 런타임이 없는 것이 아니라 도중에 멈춘 것)
+bool g_webview_started = false;
+// 최근에 WebView 를 새로 만든 시각들 (계속 죽으면 그만 만든다)
+std::vector<ULONGLONG> g_recreate_times;
 ComPtr<ITaskbarList3> g_taskbar;
 
 bool g_close_to_tray = true;
@@ -892,6 +902,7 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
     return;
   }
   Trace("webview created");
+  g_webview_started = true;
 
   ComPtr<ICoreWebView2Settings> settings;
   if (SUCCEEDED(g_webview->get_Settings(&settings)) && settings) {
@@ -1010,8 +1021,18 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
                 COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
             args->get_ProcessFailedKind(&kind);
             Trace("process failed: kind=" + std::to_string(static_cast<int>(kind)));
-            if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
-              PostNavigate(kHomeUrl);
+            switch (kind) {
+              case COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED:
+                // WebView 전체가 끝났다: 그대로 두면 바탕색만 남은 빈 화면에서 멈춘다
+                ::PostMessageW(g_hwnd, WM_APP_RECREATE, 0, 0);
+                break;
+              case COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED:
+              case COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE:
+                // 페이지가 죽었거나 응답하지 않는다: 다시 불러온다
+                PostNavigate(kHomeUrl);
+                break;
+              default:
+                break;  // GPU 등 나머지 프로세스는 WebView2 가 스스로 다시 띄운다
             }
             return S_OK;
           })
@@ -1085,6 +1106,34 @@ void CreateWebView() {
     Trace("webview environment failed: hr=" + std::to_string(hr));
     ::PostMessageW(g_hwnd, WM_APP_UNAVAILABLE, 0, 0);
   }
+}
+
+/// 브라우저 프로세스가 끝나 WebView 가 죽었을 때 새로 만든다.
+/// 짧은 시간에 여러 번 죽으면(그래픽 드라이버 문제 등) 계속 되풀이하지 않고 알린다.
+void RecreateWebView() {
+  const ULONGLONG now = ::GetTickCount64();
+  g_recreate_times.erase(
+      std::remove_if(g_recreate_times.begin(), g_recreate_times.end(),
+                     [now](ULONGLONG t) { return now - t > 5 * 60 * 1000; }),
+      g_recreate_times.end());
+  if (g_recreate_times.size() >= 3) {
+    Trace("webview: gave up recreating");
+    ShowProgress(false);
+    if (!g_tracing) {
+      ::MessageBoxW(::IsWindowVisible(g_hwnd) ? g_hwnd : nullptr,
+                    L"화면을 그리는 WebView2 가 계속 멈춥니다.\n"
+                    L"트레이 메뉴에서 '하드웨어 가속 사용'을 끄거나, 앱을 다시 시작해 주세요.",
+                    kAppName, MB_OK | MB_ICONWARNING);
+    }
+    return;
+  }
+  g_recreate_times.push_back(now);
+  Trace("webview: recreate");
+  if (g_controller) g_controller->Close();
+  g_webview.Reset();
+  g_controller.Reset();
+  ShowProgress(true);
+  CreateWebView();
 }
 
 // ───────── 트레이 메뉴 ─────────
@@ -1274,6 +1323,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         SaveBounds();
       } else if (wparam == kTimerQuit) {
         Quit();
+      } else if (wparam == kTimerRecreate) {
+        ::KillTimer(hwnd, kTimerRecreate);
+        RecreateWebView();
       }
       return 0;
 
@@ -1335,7 +1387,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       OnHostMessage(hwnd, wparam);
       return 0;
 
+    case WM_APP_RECREATE:
+      RecreateWebView();
+      return 0;
+
     case WM_APP_UNAVAILABLE:
+      if (g_webview_started) {
+        // 한 번 떴던 WebView 를 새로 만들다 실패했다: 잠시 뒤 다시 해 본다
+        Trace("webview unavailable: retry");
+        ::SetTimer(hwnd, kTimerRecreate, 3000, nullptr);
+        return 0;
+      }
       ShowProgress(false);
       Trace("webview unavailable");
       // (시간을 재는 중이면 물어보는 창 없이 끝낸다)
