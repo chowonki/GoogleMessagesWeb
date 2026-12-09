@@ -1,8 +1,8 @@
 name: Release
 
 # main 에 .github/release-notes.md 가 바뀐 커밋이 들어오면(또는 수동 실행하면)
-# webview/pubspec.yaml 의 버전으로 Windows 포터블 zip 과 macOS 설치 파일(dmg)을 빌드해
-# v<버전> 릴리스로 게시한다. 이미 게시된 버전이면 건너뛴다.
+# native/VERSION 의 버전으로 Windows 포터블 zip 을 빌드·확인해 v<버전> 릴리스로 게시한다.
+# 이미 게시된 버전이면 건너뛴다.
 on:
   workflow_dispatch:
   push:
@@ -26,7 +26,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(sed -n 's/^version: *\([0-9.]*\).*/\1/p' webview/pubspec.yaml)
+          version=$(tr -d ' \r\n' < native/VERSION)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           draft=$(gh release view "v$version" --json isDraft --jq .isDraft 2>/dev/null || echo none)
           if [ "$draft" = "false" ]; then
@@ -41,13 +41,8 @@ jobs:
     if: needs.version.outputs.published == 'false'
     uses: ./.github/workflows/windows-native.yml
 
-  macos:
-    needs: version
-    if: needs.version.outputs.published == 'false'
-    uses: ./.github/workflows/macos.yml
-
   release:
-    needs: [version, windows, macos]
+    needs: [version, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -66,16 +61,15 @@ jobs:
           ls -l dist
           tag="v$VERSION"
           zip="dist/GoogleMessagesWeb-Portable-$VERSION.zip"
-          dmg="dist/GoogleMessagesWeb-$VERSION.dmg"
-          test -f "$zip" && test -f "$dmg"
+          test -f "$zip"
           if gh release view "$tag" >/dev/null 2>&1; then
             # 초안이 남아 있었다: 파일을 바꾸고 설명도 새로 넣는다
-            gh release upload "$tag" "$zip" "$dmg" --clobber
+            gh release upload "$tag" "$zip" --clobber
             gh release edit "$tag" --draft=false --latest \
               --title "Google 메시지 웹 v$VERSION" \
               --notes-file .github/release-notes.md
           else
-            gh release create "$tag" "$zip" "$dmg" --latest \
+            gh release create "$tag" "$zip" --latest \
               --target "$GITHUB_SHA" \
               --title "Google 메시지 웹 v$VERSION" \
               --notes-file .github/release-notes.md

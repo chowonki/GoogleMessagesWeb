@@ -204,7 +204,7 @@
   const ocrQueue = [];
   let ocrBusy = false;
 
-  // 겹치는 글자의 글꼴: Windows 는 맑은 고딕, macOS 는 Apple SD 산돌고딕 Neo
+  // 겹치는 글자의 글꼴: 맑은 고딕 (macOS 용으로 Apple SD 산돌고딕 Neo 도 남겨 둔다)
   const OCR_FONT = '"Malgun Gothic","Apple SD Gothic Neo","Segoe UI",sans-serif';
   const metricCtx = document.createElement('canvas').getContext('2d');
   // 글꼴의 윗선(ascent)과, 이 글이 실제로 칠해지는 높이(잉크)를 100px 기준으로 잰다

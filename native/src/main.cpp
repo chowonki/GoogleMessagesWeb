@@ -1,5 +1,5 @@
 // Google 메시지 웹 버전(https://messages.google.com/web/)을 WebView2 로 감싼 Windows 앱.
-// Flutter 로 만든 앱(webview/)과 같은 기능을 Win32 로 직접 구현한 것이다.
+// (1.5 까지는 Flutter 로 만들었다. 설정 파일·프로필 위치·앱 ID 는 그때와 같게 둔다)
 //
 //   창      제목 표시줄 없이 페이지가 창 전체를 덮는다. 창 단추와 창 옮기기는 js/host.js 가
 //           페이지 안에서 처리하고, 실제 동작(최소화·이동·크기 조절)만 여기서 한다.
@@ -693,6 +693,18 @@ void PostJson(const std::string& json) {
   }
 }
 
+/// WebView 에 창이 보이는지 알린다. 숨긴 채(자동 실행) 만든 WebView 는 이것을 알려 주지 않으면
+/// 창을 열어도 화면을 그리지 않아 바탕색(다크 모드면 검은색)만 보인다.
+void SyncWebViewVisibility() {
+  if (!g_controller) return;
+  const bool visible = ::IsWindowVisible(g_hwnd) && !::IsIconic(g_hwnd);
+  BOOL current = FALSE;
+  g_controller->get_IsVisible(&current);
+  if ((current != FALSE) == visible) return;
+  Trace(visible ? "webview: visible" : "webview: hidden");
+  g_controller->put_IsVisible(visible ? TRUE : FALSE);
+}
+
 void ResizeWebView() {
   if (!g_controller) return;
   RECT client;
@@ -912,6 +924,7 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
   ApplyBackground();
   ResizeWebView();
   LayoutProgress();
+  SyncWebViewVisibility();
 
   // 메시지에 들어 있는 외부 링크는 기본 브라우저로 연다
   g_webview->add_NavigationStarting(
@@ -1284,7 +1297,15 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       return 1;
     }
 
+    case WM_WINDOWPOSCHANGED: {
+      // 창이 보이거나 숨겨질 때 (WM_SHOWWINDOW 는 SW_SHOWNORMAL 등에서는 오지 않는다)
+      const WINDOWPOS* pos = reinterpret_cast<const WINDOWPOS*>(lparam);
+      if (pos->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) SyncWebViewVisibility();
+      break;  // WM_SIZE·WM_MOVE 를 받도록 기본 처리로 넘긴다
+    }
+
     case WM_SIZE: {
+      SyncWebViewVisibility();
       ResizeWebView();
       LayoutProgress();
       if (wparam != SIZE_MINIMIZED) {

@@ -28,7 +28,7 @@ if ($Arch -eq 'x64') {
 
 $exe = Join-Path $build 'Release\GoogleMessagesWeb.exe'
 if (-not (Test-Path $exe)) { throw "빌드 결과가 없습니다: $exe" }
-$version = (Select-String -Path (Join-Path $repo 'webview\pubspec.yaml') -Pattern '^version:\s*([0-9.]+)').Matches[0].Groups[1].Value
+$version = (Get-Content (Join-Path $native 'VERSION') -Raw).Trim()
 
 $dist = Join-Path $native 'dist'
 $root = Join-Path $dist 'GoogleMessagesWeb-Portable'

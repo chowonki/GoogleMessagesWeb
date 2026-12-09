@@ -219,6 +219,28 @@ try {
     if (Test-Path $traceFile) { Copy-Item $traceFile (Join-Path $out 'trace-2.log') -Force }
 }
 
+# 자동 실행처럼 창을 숨긴 채 시작했다가 트레이에서 열어도 페이지가 그려진다
+Remove-Item $traceFile -ErrorAction SilentlyContinue
+Remove-Item Env:GM_TRACE_URL -ErrorAction SilentlyContinue
+$app = Start-Process $exe -ArgumentList '--hidden' -PassThru
+try {
+    Check 'hidden start loads the page' (Wait-Until { (Trace-Lines) -match 'navigation completed: ok=1' } 60)
+    Check 'hidden start keeps the window hidden' (-not [W]::IsWindowVisible((Win)))
+    Start-Sleep -Seconds 3
+    Start-Process $exe -Wait
+    Check 'window opens from hidden start' (Wait-Until { [W]::IsWindowVisible((Win)) } 5)
+    Check 'page draws after opening from hidden start' (Wait-Until { (Trace-Lines) -match 'page chrome: .*splash=0' } 20)
+    Start-Sleep -Seconds 2
+    Shot '6-opened-from-hidden'
+    Start-Process $exe -ArgumentList '--quit' -Wait
+    Check '--quit ends the hidden-start app' (Wait-Until { $app.HasExited } 10)
+} finally {
+    if (-not $app.HasExited) { Shot '9-leftover-3'; $app.Kill() }
+    Write-Host '--- trace'
+    Trace-Lines | ForEach-Object { Write-Host $_ }
+    if (Test-Path $traceFile) { Copy-Item $traceFile (Join-Path $out 'trace-3.log') -Force }
+}
+
 # 이미지 글자 인식: 글자를 그린 그림을 만들어 읽혀 본다
 $ocrTest = Join-Path $native 'build\x64\Release\ocr_test.exe'
 $png = Join-Path $out 'ocr-input.png'

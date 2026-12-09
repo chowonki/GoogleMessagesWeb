@@ -8,9 +8,6 @@ on:
     paths:
       - '.github/workflows/windows-native.yml'
       - 'native/**'
-      - 'webview/assets/**'
-      - 'webview/pubspec.yaml'
-      - 'packages/local_notifier/windows/**'
 
 permissions:
   contents: read
