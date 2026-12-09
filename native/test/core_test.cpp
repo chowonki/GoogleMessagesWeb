@@ -89,6 +89,8 @@ int main() {
     CHECK(IsInternalUrl("https://messages.google.com:443/web"));
     CHECK(IsInternalUrl("about:blank"));
     CHECK(IsInternalUrl("blob:https://messages.google.com/1234"));
+    CHECK(!IsInternalUrl("blob:https://evil.example/1234"));
+    CHECK(!IsInternalUrl("blob:blob:https://evil.example/1234"));
     CHECK(IsInternalUrl("data:text/html,hi"));
     CHECK(!IsInternalUrl("http://messages.google.com/web/"));
     CHECK(!IsInternalUrl("https://example.com/"));

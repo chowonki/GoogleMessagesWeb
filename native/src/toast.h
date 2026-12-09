@@ -12,7 +12,8 @@ namespace gm {
 bool ToastInit(const std::wstring& app_name);
 
 /// 알림을 띄운다. 사용자가 알림을 누르면 [window] 에 [click_message] 를 보낸다(PostMessage).
+/// [tag] 는 그 메시지의 wParam 으로 돌려준다 (어느 알림을 눌렀는지).
 void ToastShow(const std::wstring& title, const std::wstring& body, HWND window,
-               UINT click_message);
+               UINT click_message, WPARAM tag);
 
 }  // namespace gm

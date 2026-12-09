@@ -402,7 +402,9 @@ bool ParseUrl(const std::string& url, std::string* scheme, std::string* host) {
 bool IsInternalUrl(const std::string& url) {
   std::string scheme, host;
   if (!ParseUrl(url, &scheme, &host)) return false;
-  if (scheme == "about" || scheme == "blob" || scheme == "data") return true;
+  if (scheme == "about" || scheme == "data") return true;
+  // blob:https://messages.google.com/… 처럼 안쪽 주소도 내부 주소여야 한다
+  if (scheme == "blob") return IsInternalUrl(url.substr(5));
   if (scheme != "https") return false;
   return host == "google.com" || EndsWith(host, ".google.com") ||
          EndsWith(host, ".google.co.kr") || host == "accounts.youtube.com";

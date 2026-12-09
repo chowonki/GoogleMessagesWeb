@@ -15,7 +15,9 @@
   window.__gmHost = true;
 
   // ───────── 앱 호출 ─────────
-  let seq = 0;
+  // 문서마다 다른 번호에서 시작한다: 페이지를 다시 불러오기 전에 보낸 요청(이미지 글자 인식 등)의
+  // 늦은 답이 새 문서의 다른 요청에 잘못 붙지 않게 한다
+  let seq = Math.floor(Math.random() * 1e12);
   const waiting = new Map();
   const call = (name, ...args) => new Promise((resolve) => {
     const id = ++seq;
@@ -314,6 +316,9 @@
 
   // 우리 자리에서 일어난 마우스 이벤트는 페이지가 받지 않게 한다
   const claim = (e) => {
+    // 스크립트가 만든 클릭(el.click())과 키보드(Enter·Space)로 누른 클릭은 마우스가 아니다.
+    // 좌표가 (0, 0) 이라 맨 왼쪽 위 크기 조절 자리로 잘못 판단해 막아 버리면 안 된다.
+    if (!e.isTrusted || (e.type === 'click' && e.detail === 0)) return null;
     const zone = zoneAt(e.clientX, e.clientY);
     if (!zone) return null;
     // 손잡이에서 왼쪽 단추가 아닌 것(우클릭 메뉴 등)은 페이지로 보낸다

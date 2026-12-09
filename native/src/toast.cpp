@@ -12,17 +12,19 @@ namespace {
 
 class ClickHandler : public IWinToastHandler {
  public:
-  ClickHandler(HWND window, UINT message) : window_(window), message_(message) {}
+  ClickHandler(HWND window, UINT message, WPARAM tag)
+      : window_(window), message_(message), tag_(tag) {}
 
   // 알림은 다른 스레드에서 알려 오므로 창에 메시지로 넘긴다
-  void toastActivated() const override { ::PostMessageW(window_, message_, 0, 0); }
-  void toastActivated(int) const override { ::PostMessageW(window_, message_, 0, 0); }
+  void toastActivated() const override { ::PostMessageW(window_, message_, tag_, 0); }
+  void toastActivated(int) const override { ::PostMessageW(window_, message_, tag_, 0); }
   void toastDismissed(WinToastDismissalReason) const override {}
   void toastFailed() const override {}
 
  private:
   HWND window_;
   UINT message_;
+  WPARAM tag_;
 };
 
 std::wstring ProgramsFolder() {
@@ -127,13 +129,13 @@ bool ToastInit(const std::wstring& app_name) {
 }
 
 void ToastShow(const std::wstring& title, const std::wstring& body, HWND window,
-               UINT click_message) {
+               UINT click_message, WPARAM tag) {
   if (!WinToast::instance()->isInitialized()) return;
   WinToastTemplate toast(WinToastTemplate::Text02);
   toast.setTextField(title, WinToastTemplate::FirstLine);
   toast.setTextField(body, WinToastTemplate::SecondLine);
   // 알림을 띄우면 WinToast 가 handler 를 맡아 지운다
-  WinToast::instance()->showToast(toast, new ClickHandler(window, click_message));
+  WinToast::instance()->showToast(toast, new ClickHandler(window, click_message, tag));
 }
 
 }  // namespace gm
