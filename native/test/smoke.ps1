@@ -202,6 +202,7 @@ try {
     $r = Rect $h
     Check 'window position restored' ([Math]::Abs($r.L - $saved.L) -le 2 -and [Math]::Abs($r.T - $saved.T) -le 2 -and [Math]::Abs($r.R - $saved.R) -le 2 -and [Math]::Abs($r.B - $saved.B) -le 2) "$($saved.L),$($saved.T),$($saved.R),$($saved.B) -> $($r.L),$($r.T),$($r.R),$($r.B)"
     Check 'failed load is detected' (Wait-Until { (Trace-Lines) -match 'navigation completed: ok=0' } 60)
+    Check 'failed load is retried automatically' (Wait-Until { (Trace-Lines) -match 'load error: retrying' } 15)
     $shown = Wait-Until { ((Trace-Lines) -join "`n") -match '(?s)navigation completed: ok=0.*page chrome: ' } 20
     Check 'error page talks to the app' $shown
     Start-Sleep -Seconds 2

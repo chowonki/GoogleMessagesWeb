@@ -82,6 +82,8 @@ enum : UINT_PTR {
   kTimerQuit = 2,
   kTimerProgress = 3,
   kTimerRecreate = 4,
+  kTimerRetryLoad = 5,
+  kTimerTray = 6,
 };
 
 enum : UINT {
@@ -145,7 +147,8 @@ bool WriteWholeFile(const std::wstring& path, const std::string& text) {
   if (file == INVALID_HANDLE_VALUE) return false;
   DWORD written = 0;
   const BOOL ok = ::WriteFile(file, text.data(), static_cast<DWORD>(text.size()),
-                              &written, nullptr);
+                              &written, nullptr) &&
+                  ::FlushFileBuffers(file);  // 바꿔치기 전에 디스크에 쓴다 (정전 대비)
   ::CloseHandle(file);
   if (!ok || written != text.size()) {
     ::DeleteFileW(tmp.c_str());
@@ -262,6 +265,12 @@ bool g_webview_started = false;
 // 최근에 WebView 를 새로 만든 시각들 (계속 죽으면 그만 만든다)
 std::vector<ULONGLONG> g_recreate_times;
 ComPtr<ITaskbarList3> g_taskbar;
+// 처음 여는 주소 (시험용으로 바꿀 수 있다)
+std::wstring g_first_url = kHomeUrl;
+// 페이지를 못 불러와 오류 화면을 띄웠으면, 다시 불러올 때까지 기다리는 시간 (ms, 0 이면 없음)
+UINT g_retry_delay = 0;
+// 부팅 직후처럼 트레이가 아직 준비되지 않았을 때 다시 해 본 횟수
+int g_tray_attempts = 0;
 
 bool g_close_to_tray = true;
 bool g_always_on_top = false;
@@ -394,6 +403,8 @@ bool AutostartEnabled() {
                         nullptr, nullptr) == ERROR_SUCCESS;
 }
 
+std::wstring AutostartCommand() { return L"\"" + ExePath() + L"\" --hidden"; }
+
 /// 성공하면 true. 자동 실행으로 켜질 때는 창 없이 트레이에만 뜬다(--hidden).
 bool SetAutostart(bool on) {
   HKEY key = nullptr;
@@ -403,7 +414,7 @@ bool SetAutostart(bool on) {
   }
   LSTATUS status;
   if (on) {
-    const std::wstring command = L"\"" + ExePath() + L"\" --hidden";
+    const std::wstring command = AutostartCommand();
     status = ::RegSetValueExW(
         key, kRunName, 0, REG_SZ, reinterpret_cast<const BYTE*>(command.c_str()),
         static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
@@ -412,6 +423,17 @@ bool SetAutostart(bool on) {
   }
   ::RegCloseKey(key);
   return status == ERROR_SUCCESS;
+}
+
+/// 자동 실행이 켜져 있는데 다른 곳(포터블 폴더를 옮기기 전)을 가리키면 지금 파일로 고친다
+void RefreshAutostart() {
+  wchar_t value[1024];
+  DWORD size = sizeof value;
+  if (::RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunName, RRF_RT_REG_SZ, nullptr, value,
+                     &size) != ERROR_SUCCESS) {
+    return;
+  }
+  if (_wcsicmp(value, AutostartCommand().c_str()) != 0) SetAutostart(true);
 }
 
 // ───────── 창 위치 ─────────
@@ -548,6 +570,15 @@ void UpdateTray(bool add) {
   ::lstrcpynW(data.szTip, tip.c_str(), ARRAYSIZE(data.szTip));
   if (add || !g_tray_added) {
     g_tray_added = ::Shell_NotifyIconW(NIM_ADD, &data) != FALSE;
+    if (g_tray_added) {
+      ::KillTimer(g_hwnd, kTimerTray);
+      g_tray_attempts = 0;
+    } else if (g_tray_attempts < 100) {
+      // 부팅 직후에는 작업 표시줄이 아직 준비되지 않아 실패할 수 있다: 잠시 뒤 다시 해 본다.
+      // (안 그러면 자동 실행으로 숨긴 채 뜬 앱을 열 방법이 없다)
+      ++g_tray_attempts;
+      ::SetTimer(g_hwnd, kTimerTray, 3000, nullptr);
+    }
   } else {
     ::Shell_NotifyIconW(NIM_MODIFY, &data);
   }
@@ -574,6 +605,11 @@ void ShowMainWindow() {
   ::SetForegroundWindow(g_hwnd);
   // 작업 표시줄 단추가 새로 생기므로 배지를 다시 얹는다
   ApplyBadge(true);
+  // 오류 화면이 떠 있으면 기다리지 말고 바로 다시 불러온다 (그 사이 인터넷이 연결됐을 수 있다)
+  if (g_retry_delay && g_webview) {
+    ::KillTimer(g_hwnd, kTimerRetryLoad);
+    g_webview->Navigate(g_first_url.c_str());
+  }
 }
 
 void Quit() {
@@ -883,6 +919,10 @@ void ShowLoadError(COREWEBVIEW2_WEB_ERROR_STATUS status) {
       L"</style></head><body><div>페이지를 불러오지 못했습니다.</div><small>" +
       detail + L"</small><a href=\"" + kHomeUrl + L"\">다시 시도</a></body></html>";
   g_webview->NavigateToString(html.c_str());
+  // 부팅 직후처럼 아직 인터넷이 연결되지 않았을 수 있다: 점점 간격을 늘려 가며 다시 불러온다
+  g_retry_delay = g_retry_delay ? std::min<UINT>(g_retry_delay * 2, 60000) : 5000;
+  ::SetTimer(g_hwnd, kTimerRetryLoad, g_retry_delay, nullptr);
+  Trace("load error: retry in " + std::to_string(g_retry_delay) + "ms");
 }
 
 /// 페이지에 넣을 스크립트 하나로 묶는다. 맨 위 문서에서만 돌고, 하나가 실패해도 나머지는 돈다.
@@ -954,6 +994,15 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
             args->get_WebErrorStatus(&status);
             Trace("navigation completed: ok=" + std::to_string(ok) +
                   " status=" + std::to_string(static_cast<int>(status)));
+            if (ok && g_retry_delay) {
+              // 오류 화면(about:blank) 말고 실제 페이지가 뜨면 다시 불러오기를 그만둔다
+              LPWSTR raw = nullptr;
+              g_webview->get_Source(&raw);
+              if (Take(raw).compare(0, 8, L"https://") == 0) {
+                g_retry_delay = 0;
+                ::KillTimer(g_hwnd, kTimerRetryLoad);
+              }
+            }
             // 우리가 막았거나(외부 링크) 다른 주소로 넘어가느라 그만둔 것은 오류가 아니다
             if (!ok && status != COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN &&
                 status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED &&
@@ -1059,13 +1108,11 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
       Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
           [](HRESULT, LPCWSTR) -> HRESULT {
             Trace("scripts registered");
-            // (시험용: 기록을 켰을 때만, 처음 여는 주소를 바꿔 오류 화면을 볼 수 있다)
-            const std::wstring first = g_tracing ? EnvVar(L"GM_TRACE_URL") : L"";
-            g_webview->Navigate(first.empty() ? kHomeUrl : first.c_str());
+            g_webview->Navigate(g_first_url.c_str());
             return S_OK;
           })
           .Get());
-  if (FAILED(added)) g_webview->Navigate(kHomeUrl);
+  if (FAILED(added)) g_webview->Navigate(g_first_url.c_str());
 
   if (::GetForegroundWindow() == g_hwnd) {
     g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -1347,6 +1394,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       } else if (wparam == kTimerRecreate) {
         ::KillTimer(hwnd, kTimerRecreate);
         RecreateWebView();
+      } else if (wparam == kTimerRetryLoad) {
+        ::KillTimer(hwnd, kTimerRetryLoad);
+        Trace("load error: retrying");
+        if (g_webview) g_webview->Navigate(g_first_url.c_str());
+      } else if (wparam == kTimerTray) {
+        ::KillTimer(hwnd, kTimerTray);
+        Trace("tray: retry");
+        UpdateTray(true);
       }
       return 0;
 
@@ -1612,6 +1667,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ wchar_t*
   g_close_to_tray = g_settings.GetBool("closeToTray", true);
   g_always_on_top = g_settings.GetBool("alwaysOnTop", false);
   g_autostart = AutostartEnabled();
+  if (g_autostart) RefreshAutostart();
+  // (시험용: 기록을 켰을 때만, 처음 여는 주소를 바꿔 오류 화면을 볼 수 있다)
+  if (g_tracing && !EnvVar(L"GM_TRACE_URL").empty()) g_first_url = EnvVar(L"GM_TRACE_URL");
   LoadPageChrome();
   g_background = ::CreateSolidBrush(ChromeColorRef());
   Trace("settings ready");
