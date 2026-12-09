@@ -107,6 +107,15 @@ int main() {
     CHECK(!IsInternalUrl("messages.google.com"));
     CHECK(!IsInternalUrl(""));
 
+    using gm::IsAppUrl;
+    CHECK(IsAppUrl("https://messages.google.com/web/conversations/1"));
+    CHECK(IsAppUrl("https://accounts.google.com/signin"));
+    CHECK(!IsAppUrl("https://maps.google.com/?q=37.5,127"));
+    CHECK(!IsAppUrl("https://www.google.com/maps/place/x"));
+    CHECK(!IsAppUrl("https://docs.google.com/document/d/x"));
+    CHECK(!IsAppUrl("http://messages.google.com/web/"));
+    CHECK(!IsAppUrl("https://messages.google.com.evil.example/"));
+
     using gm::IsExternalUrl;
     CHECK(IsExternalUrl("https://example.com/a?b"));
     CHECK(IsExternalUrl("http://example.com"));

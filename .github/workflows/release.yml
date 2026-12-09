@@ -65,7 +65,7 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             # 초안이 남아 있었다: 파일을 바꾸고 설명도 새로 넣는다
             gh release upload "$tag" "$zip" --clobber
-            gh release edit "$tag" --draft=false --latest \
+            gh release edit "$tag" --draft=false --latest --target "$GITHUB_SHA" \
               --title "Google 메시지 웹 v$VERSION" \
               --notes-file .github/release-notes.md
           else

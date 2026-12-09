@@ -399,6 +399,12 @@ bool ParseUrl(const std::string& url, std::string* scheme, std::string* host) {
   return true;
 }
 
+bool IsAppUrl(const std::string& url) {
+  std::string scheme, host;
+  if (!ParseUrl(url, &scheme, &host) || scheme != "https") return false;
+  return host == "messages.google.com" || host == "accounts.google.com";
+}
+
 bool IsInternalUrl(const std::string& url) {
   std::string scheme, host;
   if (!ParseUrl(url, &scheme, &host)) return false;
