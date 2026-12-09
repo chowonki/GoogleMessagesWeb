@@ -15,7 +15,7 @@
 
   // ───── 인식 규칙 ─────
   const PHONE = /(?<![\d-])(?:\+82[-\s]?1[016789]|01[016789])[-.\s]?\d{3,4}[-.\s]?\d{4}(?![\d-])|(?<![\d-])0\d{1,2}[-.\s]\d{3,4}[-.\s]\d{4}(?![\d-])|(?<![\d-])1[5-9]\d{2}-?\d{4}(?![\d-])/g;
-  const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
+  const EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
   const VEHICLE_PLATE = /(?<![A-Za-z0-9])(?:(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)[ \t]*)?\d{2,3}[ \t]*[가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주아바사자배하허호][ \t]*\d{4}(?![A-Za-z0-9])/g;
   const HYPHEN_NUMBER = /(?<![\d-])\d{2,6}(?:-\d{2,7}){1,3}(?![\d-])/g;
   const PLAIN_NUMBER = /(?<![\d-])\d{4,16}(?![\d-])/g;
@@ -176,7 +176,7 @@
   }, true);
 
   // 인식된 글자 위에서는 손가락 커서
-  let hoverEl = null, moveQueued = false, lastX = 0, lastY = 0, lastTarget = null;
+  let hoverEl = null, hoverOld = null, moveQueued = false, lastX = 0, lastY = 0, lastTarget = null;
   document.addEventListener('mousemove', (e) => {
     lastX = e.clientX; lastY = e.clientY; lastTarget = e.target;
     if (moveQueued || !entries.length) return;
@@ -185,7 +185,12 @@
       moveQueued = false;
       const en = entryAt(lastX, lastY, lastTarget);
       const el = en ? en.node.parentElement : null;
-      if (hoverEl && hoverEl !== el) { hoverEl.style.cursor = ''; hoverEl.title = ''; }
+      // (벗어나면 페이지가 원래 정해 둔 커서와 풍선 도움말로 되돌린다)
+      if (hoverEl && hoverEl !== el) {
+        hoverEl.style.cursor = hoverOld.cursor;
+        hoverEl.title = hoverOld.title;
+      }
+      if (el && el !== hoverEl) hoverOld = { cursor: el.style.cursor, title: el.title };
       if (el) { el.style.cursor = 'pointer'; el.title = LABEL[en.type] + ' 복사'; }
       hoverEl = el;
     });

@@ -64,6 +64,10 @@ bool ParseUrl(const std::string& url, std::string* scheme, std::string* host);
 /// 창 안에서 열 주소: Google 메시지와 Google 계정 로그인 화면
 bool IsInternalUrl(const std::string& url);
 
+/// 새 창으로 열려는 링크 중 앱 창 안에서 열 주소: Google 메시지와 Google 계정 로그인만.
+/// (메시지 속 지도·문서 같은 다른 Google 링크는 창을 덮어 버리지 않게 브라우저로 연다)
+bool IsAppUrl(const std::string& url);
+
 /// 기본 브라우저(또는 메일·전화 앱)로 넘겨도 되는 주소
 bool IsExternalUrl(const std::string& url);
 

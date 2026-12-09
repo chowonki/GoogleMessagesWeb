@@ -89,6 +89,8 @@ int main() {
     CHECK(IsInternalUrl("https://messages.google.com:443/web"));
     CHECK(IsInternalUrl("about:blank"));
     CHECK(IsInternalUrl("blob:https://messages.google.com/1234"));
+    CHECK(!IsInternalUrl("blob:https://evil.example/1234"));
+    CHECK(!IsInternalUrl("blob:blob:https://evil.example/1234"));
     CHECK(IsInternalUrl("data:text/html,hi"));
     CHECK(!IsInternalUrl("http://messages.google.com/web/"));
     CHECK(!IsInternalUrl("https://example.com/"));
@@ -104,6 +106,15 @@ int main() {
     CHECK(!IsInternalUrl("file:///C:/x.html"));
     CHECK(!IsInternalUrl("messages.google.com"));
     CHECK(!IsInternalUrl(""));
+
+    using gm::IsAppUrl;
+    CHECK(IsAppUrl("https://messages.google.com/web/conversations/1"));
+    CHECK(IsAppUrl("https://accounts.google.com/signin"));
+    CHECK(!IsAppUrl("https://maps.google.com/?q=37.5,127"));
+    CHECK(!IsAppUrl("https://www.google.com/maps/place/x"));
+    CHECK(!IsAppUrl("https://docs.google.com/document/d/x"));
+    CHECK(!IsAppUrl("http://messages.google.com/web/"));
+    CHECK(!IsAppUrl("https://messages.google.com.evil.example/"));
 
     using gm::IsExternalUrl;
     CHECK(IsExternalUrl("https://example.com/a?b"));

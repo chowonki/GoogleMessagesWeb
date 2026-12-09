@@ -48,7 +48,8 @@ const wchar_t kProgressClass[] = L"GoogleMessagesWebProgress";
 // 이미 실행 중인지 알아보는 표시와, 실행 중인 앱에 인자를 넘기는 통로.
 // Flutter 앱과 같은 이름을 써서 두 앱이 동시에 뜨지 않게 한다.
 const wchar_t kMutexName[] = L"google_messages_web_single_instance.win.mutex";
-const wchar_t kPipeName[] = L"\\\\.\\pipe\\google_messages_web_single_instance";
+// 통로 이름에는 로그인 세션 번호를 붙인다 (뮤텍스처럼 사용자마다 따로 쓴다)
+const wchar_t kPipePrefix[] = L"\\\\.\\pipe\\google_messages_web_single_instance";
 
 const wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const wchar_t kRunName[] = L"GoogleMessagesWeb";
@@ -82,6 +83,9 @@ enum : UINT_PTR {
   kTimerQuit = 2,
   kTimerProgress = 3,
   kTimerRecreate = 4,
+  kTimerRetryLoad = 5,
+  kTimerTray = 6,
+  kTimerCreate = 7,
 };
 
 enum : UINT {
@@ -129,12 +133,20 @@ bool ReadWholeFile(const std::wstring& path, std::string* out) {
   out->clear();
   char buf[4096];
   DWORD n = 0;
-  while (::ReadFile(file, buf, sizeof buf, &n, nullptr) && n > 0) {
+  bool ok = true;
+  for (;;) {
+    if (!::ReadFile(file, buf, sizeof buf, &n, nullptr)) {
+      ok = false;  // 도중에 읽지 못했다 (백신 검사 등으로 잠김)
+      break;
+    }
+    if (n == 0) break;
     out->append(buf, n);
     if (out->size() > (1u << 20)) break;  // 설정 파일은 이렇게 클 수 없다
   }
+  const DWORD error = ::GetLastError();
   ::CloseHandle(file);
-  return true;
+  ::SetLastError(ok ? ERROR_SUCCESS : error);
+  return ok;
 }
 
 /// 옆에 새로 쓴 뒤 바꿔치기한다 (쓰는 도중에 꺼져도 예전 파일이 남는다)
@@ -145,7 +157,8 @@ bool WriteWholeFile(const std::wstring& path, const std::string& text) {
   if (file == INVALID_HANDLE_VALUE) return false;
   DWORD written = 0;
   const BOOL ok = ::WriteFile(file, text.data(), static_cast<DWORD>(text.size()),
-                              &written, nullptr);
+                              &written, nullptr) &&
+                  ::FlushFileBuffers(file);  // 바꿔치기 전에 디스크에 쓴다 (정전 대비)
   ::CloseHandle(file);
   if (!ok || written != text.size()) {
     ::DeleteFileW(tmp.c_str());
@@ -207,10 +220,21 @@ class Settings {
  public:
   void Load(const std::wstring& path) {
     path_ = path;
+    root_ = gm::Json::Object();
     std::string text;
-    if (!ReadWholeFile(path, &text) || !gm::Json::Parse(text, &root_) ||
-        !root_.is_object()) {
-      root_ = gm::Json::Object();
+    if (!ReadWholeFile(path, &text)) {
+      const DWORD error = ::GetLastError();
+      // 없는 것이 아니라 읽지 못했다(백신 검사 중 등): 덮어써서 설정을 잃지 않게 저장하지 않는다
+      if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) read_only_ = true;
+      return;
+    }
+    if (text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.erase(0, 3);  // 메모장이 붙이는 BOM
+    gm::Json parsed;
+    if (gm::Json::Parse(text, &parsed) && parsed.is_object()) {
+      root_ = std::move(parsed);
+    } else {
+      // 깨진 파일은 옆에 남겨 두고 새로 시작한다
+      ::MoveFileExW(path.c_str(), (path + L".bad").c_str(), MOVEFILE_REPLACE_EXISTING);
     }
   }
 
@@ -232,11 +256,26 @@ class Settings {
     const gm::Json* old = root_.find(Key(key));
     if (old && old->Dump() == value.Dump()) return;
     root_.set(Key(key), std::move(value));
+    changed_.push_back(key);
     dirty_ = true;
   }
 
   void Save() {
     if (!dirty_ || path_.empty()) return;
+    if (read_only_) {
+      // 처음에 읽지 못했던 파일을 다시 읽어 본다. 읽히면 그 위에 이번에 바꾼 값만 얹어 저장한다
+      // (읽지 못한 채로 저장하면 파일에 있던 다른 설정을 잃는다)
+      std::string text;
+      gm::Json file;
+      if (!ReadWholeFile(path_, &text)) return;
+      if (text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.erase(0, 3);
+      if (!gm::Json::Parse(text, &file) || !file.is_object()) return;
+      for (const auto& key : changed_) {
+        if (const gm::Json* v = root_.find(Key(key.c_str()))) file.set(Key(key.c_str()), *v);
+      }
+      root_ = std::move(file);
+      read_only_ = false;
+    }
     if (WriteWholeFile(path_, root_.Dump())) dirty_ = false;
   }
 
@@ -246,6 +285,8 @@ class Settings {
   std::wstring path_;
   gm::Json root_ = gm::Json::Object();
   bool dirty_ = false;
+  bool read_only_ = false;
+  std::vector<std::string> changed_;  // 이번에 바꾼 설정 이름
 };
 
 // ───────── 전역 상태 ─────────
@@ -262,6 +303,15 @@ bool g_webview_started = false;
 // 최근에 WebView 를 새로 만든 시각들 (계속 죽으면 그만 만든다)
 std::vector<ULONGLONG> g_recreate_times;
 ComPtr<ITaskbarList3> g_taskbar;
+// 처음 여는 주소 (시험용으로 바꿀 수 있다)
+std::wstring g_first_url = kHomeUrl;
+// 페이지를 못 불러와 오류 화면을 띄웠으면, 다시 불러올 때까지 기다리는 시간 (ms, 0 이면 없음)
+UINT g_retry_delay = 0;
+// 부팅 직후처럼 트레이가 아직 준비되지 않았을 때 다시 해 본 횟수
+int g_tray_attempts = 0;
+// 처음 WebView 를 만들다 실패해 다시 해 본 횟수
+int g_create_attempts = 0;
+bool g_started_hidden = false;  // --hidden (자동 실행)으로 시작했다
 
 bool g_close_to_tray = true;
 bool g_always_on_top = false;
@@ -394,6 +444,8 @@ bool AutostartEnabled() {
                         nullptr, nullptr) == ERROR_SUCCESS;
 }
 
+std::wstring AutostartCommand() { return L"\"" + ExePath() + L"\" --hidden"; }
+
 /// 성공하면 true. 자동 실행으로 켜질 때는 창 없이 트레이에만 뜬다(--hidden).
 bool SetAutostart(bool on) {
   HKEY key = nullptr;
@@ -403,7 +455,7 @@ bool SetAutostart(bool on) {
   }
   LSTATUS status;
   if (on) {
-    const std::wstring command = L"\"" + ExePath() + L"\" --hidden";
+    const std::wstring command = AutostartCommand();
     status = ::RegSetValueExW(
         key, kRunName, 0, REG_SZ, reinterpret_cast<const BYTE*>(command.c_str()),
         static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
@@ -412,6 +464,23 @@ bool SetAutostart(bool on) {
   }
   ::RegCloseKey(key);
   return status == ERROR_SUCCESS;
+}
+
+/// 자동 실행이 켜져 있는데 다른 곳(포터블 폴더를 옮기기 전)을 가리키면 지금 파일로 고친다
+void RefreshAutostart() {
+  wchar_t value[1024];
+  DWORD size = sizeof value;
+  if (::RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunName, RRF_RT_REG_SZ, nullptr, value,
+                     &size) != ERROR_SUCCESS) {
+    return;
+  }
+  if (_wcsicmp(value, AutostartCommand().c_str()) == 0) return;
+  // 압축 파일 안에서 바로 연 것처럼 임시 폴더에서 실행 중이면 바꾸지 않는다 (곧 지워진다)
+  wchar_t temp[MAX_PATH];
+  const DWORD n = ::GetTempPathW(MAX_PATH, temp);
+  const std::wstring exe = ExePath();
+  if (n > 0 && n < MAX_PATH && _wcsnicmp(exe.c_str(), temp, n) == 0) return;
+  SetAutostart(true);
 }
 
 // ───────── 창 위치 ─────────
@@ -424,12 +493,12 @@ void SaveBounds() {
   } else {
     RECT r;
     if (!::GetWindowRect(g_hwnd, &r)) return;
-    const double s = Scale(g_hwnd);
     g_settings.Set("maximized", gm::Json::Bool(false));
-    g_settings.Set("x", gm::Json::Number(r.left / s));
-    g_settings.Set("y", gm::Json::Number(r.top / s));
-    g_settings.Set("w", gm::Json::Number((r.right - r.left) / s));
-    g_settings.Set("h", gm::Json::Number((r.bottom - r.top) / s));
+    // 화면의 실제 픽셀 좌표 그대로 저장한다. 배율이 다른 모니터가 여러 대여도 같은 자리로 돌아온다.
+    // (예전의 x·y·w·h 는 배율을 뺀 값이라, 모니터마다 배율이 다르면 정확히 되돌릴 수 없었다)
+    gm::Json bounds = gm::Json::Array();
+    for (LONG v : {r.left, r.top, r.right, r.bottom}) bounds.push(gm::Json::Number(v));
+    g_settings.Set("bounds", std::move(bounds));
   }
   g_settings.Save();
 }
@@ -454,8 +523,43 @@ double MonitorScale(HMONITOR monitor) {
   return dpi_x / 96.0;
 }
 
+/// 창 머리말(끌어서 옮기는 곳)을 잡을 수 없을 만큼 화면 밖에 있으면(모니터 구성이 바뀐 경우 등)
+/// 모니터의 작업 영역(작업 표시줄 제외) 안으로 옮긴다. 조금 걸쳐 둔 것은 그대로 둔다.
+RECT FitToWorkArea(const RECT& r) {
+  HMONITOR monitor = ::MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO info = {sizeof info};
+  if (!::GetMonitorInfoW(monitor, &info)) return r;
+  const RECT& work = info.rcWork;
+  const double s = MonitorScale(monitor);
+  const RECT header = {r.left, r.top, r.right, r.top + static_cast<LONG>(40 * s)};
+  RECT visible;
+  if (::IntersectRect(&visible, &header, &work) &&
+      visible.right - visible.left >= static_cast<LONG>(150 * s) &&
+      visible.bottom - visible.top >= static_cast<LONG>(20 * s)) {
+    return r;
+  }
+  const LONG width = std::min(r.right - r.left, work.right - work.left);
+  const LONG height = std::min(r.bottom - r.top, work.bottom - work.top);
+  const LONG left = std::max(work.left, std::min(r.left, work.right - width));
+  const LONG top = std::max(work.top, std::min(r.top, work.bottom - height));
+  return RECT{left, top, left + width, top + height};
+}
+
 /// 창을 처음 놓을 자리: 저장해 둔 자리, 없거나 화면 밖이면 주 모니터 가운데
 RECT InitialWindowRect() {
+  const gm::Json* bounds = g_settings.Get("bounds");
+  if (bounds && bounds->is_array() && bounds->items().size() == 4) {
+    const RECT r = {static_cast<LONG>(bounds->at(0).as_number()),
+                    static_cast<LONG>(bounds->at(1).as_number()),
+                    static_cast<LONG>(bounds->at(2).as_number()),
+                    static_cast<LONG>(bounds->at(3).as_number())};
+    // (모니터를 떼어 냈으면 화면 밖일 수 있다: 그때는 아래의 기본 자리로)
+    if (r.right - r.left >= 300 && r.bottom - r.top >= 300 &&
+        ::MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) {
+      return FitToWorkArea(r);
+    }
+  }
+  // 예전 버전이 저장한 값 (배율을 뺀 크기)
   double x, y, w, h;
   if (g_settings.GetNumber("x", &x) && g_settings.GetNumber("y", &y) &&
       g_settings.GetNumber("w", &w) && g_settings.GetNumber("h", &h) && w >= 300 &&
@@ -465,7 +569,7 @@ RECT InitialWindowRect() {
     HMONITOR monitor = ::MonitorFromRect(&guess, MONITOR_DEFAULTTONULL);
     if (monitor) {
       RECT r = ScaleRect(x, y, w, h, MonitorScale(monitor));
-      if (::MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) return r;
+      if (::MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) return FitToWorkArea(r);
     }
   }
   POINT origin = {0, 0};
@@ -547,7 +651,18 @@ void UpdateTray(bool add) {
                    : std::wstring(kAppName);
   ::lstrcpynW(data.szTip, tip.c_str(), ARRAYSIZE(data.szTip));
   if (add || !g_tray_added) {
-    g_tray_added = ::Shell_NotifyIconW(NIM_ADD, &data) != FALSE;
+    // (이미 있으면 NIM_ADD 는 실패한다: 그때는 고쳐 쓰기로 확인한다)
+    g_tray_added = ::Shell_NotifyIconW(NIM_ADD, &data) != FALSE ||
+                   ::Shell_NotifyIconW(NIM_MODIFY, &data) != FALSE;
+    if (g_tray_added) {
+      ::KillTimer(g_hwnd, kTimerTray);
+      g_tray_attempts = 0;
+    } else if (g_tray_attempts < 100) {
+      // 부팅 직후에는 작업 표시줄이 아직 준비되지 않아 실패할 수 있다: 잠시 뒤 다시 해 본다.
+      // (안 그러면 자동 실행으로 숨긴 채 뜬 앱을 열 방법이 없다)
+      ++g_tray_attempts;
+      ::SetTimer(g_hwnd, kTimerTray, 3000, nullptr);
+    }
   } else {
     ::Shell_NotifyIconW(NIM_MODIFY, &data);
   }
@@ -574,6 +689,11 @@ void ShowMainWindow() {
   ::SetForegroundWindow(g_hwnd);
   // 작업 표시줄 단추가 새로 생기므로 배지를 다시 얹는다
   ApplyBadge(true);
+  // 오류 화면이 떠 있으면 기다리지 말고 바로 다시 불러온다 (그 사이 인터넷이 연결됐을 수 있다)
+  if (g_retry_delay && g_webview) {
+    ::KillTimer(g_hwnd, kTimerRetryLoad);
+    g_webview->Navigate(g_first_url.c_str());
+  }
 }
 
 void Quit() {
@@ -826,8 +946,11 @@ void OnWebMessage(const std::string& source, const std::string& text) {
     OnPageChrome(args);
   } else if (name == "gmNotify") {
     const std::wstring title = Widen(args.at(0).as_string());
+    // 세 번째 값은 notification.js 가 붙인 알림 번호: 누르면 그 알림의 대화를 연다
+    const double key = args.at(2).as_number();
     gm::ToastShow(title.empty() ? kAppName : title, Widen(args.at(1).as_string()),
-                  g_hwnd, WM_APP_TOAST_CLICK);
+                  g_hwnd, WM_APP_TOAST_CLICK,
+                  key >= 1 && key < 1e9 ? static_cast<WPARAM>(key) : 0);
     Flash();
   } else if (name == "gmCopy") {
     const gm::Json& value = args.at(0);
@@ -862,6 +985,14 @@ const wchar_t* ErrorText(COREWEBVIEW2_WEB_ERROR_STATUS status) {
   }
 }
 
+/// 페이지를 불러오지 못했다. 부팅 직후처럼 아직 인터넷이 연결되지 않았거나 서버가 잠시 응답하지
+/// 않을 수 있다: 점점 간격을 늘려 가며(5초 → 최대 60초) 다시 불러온다
+void ScheduleReload() {
+  g_retry_delay = g_retry_delay ? std::min<UINT>(g_retry_delay * 2, 60000) : 5000;
+  ::SetTimer(g_hwnd, kTimerRetryLoad, g_retry_delay, nullptr);
+  Trace("load error: retry in " + std::to_string(g_retry_delay) + "ms");
+}
+
 /// 페이지를 불러오지 못했을 때 보여 주는 화면 ("다시 시도" 를 누르면 처음 주소로 간다).
 /// data-gm-error 가 있으면 host.js 가 창 단추를 바로 보여 준다.
 void ShowLoadError(COREWEBVIEW2_WEB_ERROR_STATUS status) {
@@ -883,6 +1014,7 @@ void ShowLoadError(COREWEBVIEW2_WEB_ERROR_STATUS status) {
       L"</style></head><body><div>페이지를 불러오지 못했습니다.</div><small>" +
       detail + L"</small><a href=\"" + kHomeUrl + L"\">다시 시도</a></body></html>";
   g_webview->NavigateToString(html.c_str());
+  ScheduleReload();
 }
 
 /// 페이지에 넣을 스크립트 하나로 묶는다. 맨 위 문서에서만 돌고, 하나가 실패해도 나머지는 돈다.
@@ -954,11 +1086,31 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
             args->get_WebErrorStatus(&status);
             Trace("navigation completed: ok=" + std::to_string(ok) +
                   " status=" + std::to_string(static_cast<int>(status)));
+            if (ok && g_retry_delay) {
+              // 오류 화면(about:blank) 말고 실제 페이지가 뜨면 다시 불러오기를 그만둔다
+              LPWSTR raw = nullptr;
+              g_webview->get_Source(&raw);
+              if (Take(raw).compare(0, 8, L"https://") == 0) {
+                g_retry_delay = 0;
+                ::KillTimer(g_hwnd, kTimerRetryLoad);
+              }
+            }
             // 우리가 막았거나(외부 링크) 다른 주소로 넘어가느라 그만둔 것은 오류가 아니다
-            if (!ok && status != COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN &&
-                status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED &&
+            if (!ok && status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED &&
                 status != COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED) {
-              ShowLoadError(status);
+              if (status != COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN) {
+                ShowLoadError(status);
+              } else {
+                // 서버가 오류로 답했다(HTTP 4xx·5xx): 서버의 화면은 그대로 두고,
+                // 서버 오류(5xx)이거나 이미 다시 불러오는 중이면 계속 다시 불러온다
+                int http = 0;
+                ComPtr<ICoreWebView2NavigationCompletedEventArgs2> args2;
+                if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args2)))) {
+                  args2->get_HttpStatusCode(&http);
+                }
+                Trace("navigation completed: http=" + std::to_string(http));
+                if (http >= 500 || g_retry_delay) ScheduleReload();
+              }
             }
             return S_OK;
           })
@@ -974,7 +1126,7 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
             const std::wstring url = Take(raw);
             args->put_Handled(TRUE);
             const std::string narrow = Narrow(url);
-            if (gm::IsInternalUrl(narrow) && narrow.compare(0, 8, "https://") == 0) {
+            if (gm::IsAppUrl(narrow)) {
               PostNavigate(url);
             } else {
               OpenExternal(url);
@@ -989,9 +1141,29 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
           [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
             LPWSTR raw = nullptr;
             args->get_Uri(&raw);
-            args->put_State(gm::IsInternalUrl(Narrow(Take(raw)))
-                                ? COREWEBVIEW2_PERMISSION_STATE_ALLOW
-                                : COREWEBVIEW2_PERMISSION_STATE_DENY);
+            COREWEBVIEW2_PERMISSION_KIND kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+            args->get_PermissionKind(&kind);
+            // Google 페이지에도 필요한 것만 준다: 알림, 붙여넣기(클립보드 읽기), 첨부 여러 개 저장.
+            // 마이크·카메라는 WebView2 가 사용자에게 묻게 하고, 나머지(위치 등)는 거부한다.
+            COREWEBVIEW2_PERMISSION_STATE state = COREWEBVIEW2_PERMISSION_STATE_DENY;
+            if (gm::IsInternalUrl(Narrow(Take(raw)))) {
+              switch (kind) {
+                case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS:
+                case COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ:
+                case COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS:
+                  state = COREWEBVIEW2_PERMISSION_STATE_ALLOW;
+                  break;
+                case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE:
+                case COREWEBVIEW2_PERMISSION_KIND_CAMERA:
+                  state = COREWEBVIEW2_PERMISSION_STATE_DEFAULT;
+                  break;
+                default:
+                  break;
+              }
+            }
+            Trace("permission: kind=" + std::to_string(static_cast<int>(kind)) +
+                  " state=" + std::to_string(static_cast<int>(state)));
+            args->put_State(state);
             return S_OK;
           })
           .Get(),
@@ -1057,15 +1229,15 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
   const HRESULT added = g_webview->AddScriptToExecuteOnDocumentCreated(
       script.c_str(),
       Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
-          [](HRESULT, LPCWSTR) -> HRESULT {
+          [registered = g_webview.Get()](HRESULT, LPCWSTR) -> HRESULT {
             Trace("scripts registered");
-            // (시험용: 기록을 켰을 때만, 처음 여는 주소를 바꿔 오류 화면을 볼 수 있다)
-            const std::wstring first = g_tracing ? EnvVar(L"GM_TRACE_URL") : L"";
-            g_webview->Navigate(first.empty() ? kHomeUrl : first.c_str());
+            // 그 사이 WebView 를 새로 만들었으면 이 답은 지난 WebView 의 것이다
+            if (!g_webview || g_webview.Get() != registered) return S_OK;
+            g_webview->Navigate(g_first_url.c_str());
             return S_OK;
           })
           .Get());
-  if (FAILED(added)) g_webview->Navigate(kHomeUrl);
+  if (FAILED(added)) g_webview->Navigate(g_first_url.c_str());
 
   if (::GetForegroundWindow() == g_hwnd) {
     g_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -1142,6 +1314,9 @@ void RecreateWebView() {
   }
   g_recreate_times.push_back(now);
   Trace("webview: recreate");
+  // 새 WebView 는 처음부터 다시 연다 (스크립트를 넣기 전에 지난 다시 불러오기가 끼어들지 않게)
+  ::KillTimer(g_hwnd, kTimerRetryLoad);
+  g_retry_delay = 0;
   if (g_controller) g_controller->Close();
   g_webview.Reset();
   g_controller.Reset();
@@ -1347,14 +1522,28 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       } else if (wparam == kTimerRecreate) {
         ::KillTimer(hwnd, kTimerRecreate);
         RecreateWebView();
+      } else if (wparam == kTimerRetryLoad) {
+        ::KillTimer(hwnd, kTimerRetryLoad);
+        Trace("load error: retrying");
+        if (g_webview) g_webview->Navigate(g_first_url.c_str());
+      } else if (wparam == kTimerCreate) {
+        ::KillTimer(hwnd, kTimerCreate);
+        CreateWebView();
+      } else if (wparam == kTimerTray) {
+        ::KillTimer(hwnd, kTimerTray);
+        Trace("tray: retry");
+        UpdateTray(true);
       }
       return 0;
 
     case WM_CLOSE:
       ::KillTimer(hwnd, kTimerSaveBounds);
       SaveBounds();
-      if (g_close_to_tray) {
+      if (g_close_to_tray && g_tray_added) {
         ::ShowWindow(hwnd, SW_HIDE);  // 알림을 계속 받기 위해 트레이에 남는다
+      } else if (g_close_to_tray) {
+        // 트레이 아이콘이 없으면 숨기면 다시 열 방법이 없다: 작업 표시줄로 내린다
+        ::ShowWindow(hwnd, SW_MINIMIZE);
       } else {
         Quit();
       }
@@ -1383,10 +1572,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     case WM_APP_TOAST_CLICK:
       // 알림을 누르면 창을 열고, 웹페이지가 해당 대화를 열게 한다 (notification.js)
       ShowMainWindow();
-      if (g_webview) {
-        g_webview->ExecuteScript(
-            L"window.__gmNotificationClicked && window.__gmNotificationClicked();",
-            nullptr);
+      if (g_webview && wparam) {
+        const std::wstring script =
+            L"window.__gmNotificationClicked && window.__gmNotificationClicked(" +
+            std::to_wstring(wparam) + L");";
+        g_webview->ExecuteScript(script.c_str(), nullptr);
       }
       return 0;
 
@@ -1419,6 +1609,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         ::SetTimer(hwnd, kTimerRecreate, 3000, nullptr);
         return 0;
       }
+      // (숨긴 채 자동 실행됐으면 부팅이 느릴 수 있으니 몇 분까지 기다린다)
+      if (g_create_attempts < (g_started_hidden ? 12 : 5)) {
+        // 다시 시작한 직후(하드웨어 가속을 바꿨을 때 등)에는 예전 WebView 프로세스가 아직
+        // 정리되는 중이라 실패할 수 있다: 런타임이 없다고 하기 전에 몇 번 더 해 본다
+        ++g_create_attempts;
+        Trace("webview unavailable: try again");
+        ::SetTimer(hwnd, kTimerCreate,
+                   g_started_hidden ? std::min(1000u << g_create_attempts, 30000u) : 1000,
+                   nullptr);
+        return 0;
+      }
       ShowProgress(false);
       Trace("webview unavailable");
       // (시간을 재는 중이면 물어보는 창 없이 끝낸다)
@@ -1446,6 +1647,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 }
 
 // ───────── 한 번만 실행 ─────────
+std::wstring PipeName() {
+  DWORD session = 0;
+  ::ProcessIdToSessionId(::GetCurrentProcessId(), &session);
+  return std::wstring(kPipePrefix) + L"." + std::to_wstring(session);
+}
+
 std::vector<std::wstring> CommandLineArguments() {
   std::vector<std::wstring> args;
   int count = 0;
@@ -1486,10 +1693,16 @@ bool HandOffToRunningInstance(const std::vector<std::wstring>& args) {
   for (const auto& arg : args) list.push(gm::Json::String(Narrow(arg)));
   const std::string json = list.Dump();
 
-  // 통로는 한 번에 하나만 받고, 상대가 막 시작하는 중이면 아직 없다: 잠깐씩 다시 해 본다
-  for (int attempt = 0; attempt < 10; ++attempt) {
-    HANDLE pipe = ::CreateFileW(kPipeName, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0,
+  // 통로는 한 번에 하나만 받고, 상대가 막 시작하는 중이면(부팅 직후 등) 아직 없다:
+  // 잠깐씩, 넉넉히 10초 넘게 다시 해 본다
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    HANDLE pipe = ::CreateFileW(PipeName().c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0,
                                 nullptr);
+    if (pipe == INVALID_HANDLE_VALUE && ::GetLastError() == ERROR_FILE_NOT_FOUND) {
+      // 1.6.2 까지는 세션 번호 없는 이름을 썼다 (예전 버전이 트레이에 떠 있을 때)
+      pipe = ::CreateFileW(kPipePrefix, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+      if (pipe == INVALID_HANDLE_VALUE) ::SetLastError(ERROR_FILE_NOT_FOUND);
+    }
     if (pipe != INVALID_HANDLE_VALUE) {
       DWORD written = 0;
       const BOOL ok = ::WriteFile(pipe, json.data(), static_cast<DWORD>(json.size()),
@@ -1498,7 +1711,7 @@ bool HandOffToRunningInstance(const std::vector<std::wstring>& args) {
       return ok != FALSE;
     }
     if (::GetLastError() == ERROR_PIPE_BUSY) {
-      ::WaitNamedPipeW(kPipeName, 200);
+      ::WaitNamedPipeW(PipeName().c_str(), 200);
     } else {
       ::Sleep(100);
     }
@@ -1510,7 +1723,7 @@ bool HandOffToRunningInstance(const std::vector<std::wstring>& args) {
 DWORD WINAPI PipeServer(LPVOID) {
   for (;;) {
     HANDLE pipe = ::CreateNamedPipeW(
-        kPipeName, PIPE_ACCESS_INBOUND,
+        PipeName().c_str(), PIPE_ACCESS_INBOUND,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
         PIPE_UNLIMITED_INSTANCES, 0, 4096, 0, nullptr);
     if (pipe == INVALID_HANDLE_VALUE) {
@@ -1612,6 +1825,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ wchar_t*
   g_close_to_tray = g_settings.GetBool("closeToTray", true);
   g_always_on_top = g_settings.GetBool("alwaysOnTop", false);
   g_autostart = AutostartEnabled();
+  if (g_autostart) RefreshAutostart();
+  // (시험용: 기록을 켰을 때만, 처음 여는 주소를 바꿔 오류 화면을 볼 수 있다)
+  if (g_tracing && !EnvVar(L"GM_TRACE_URL").empty()) g_first_url = EnvVar(L"GM_TRACE_URL");
   LoadPageChrome();
   g_background = ::CreateSolidBrush(ChromeColorRef());
   Trace("settings ready");
@@ -1622,7 +1838,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ wchar_t*
 
   g_msg_taskbar_created = ::RegisterWindowMessageW(L"TaskbarCreated");
   g_msg_taskbar_button = ::RegisterWindowMessageW(L"TaskbarButtonCreated");
-  if (!CreateMainWindow(HasArgument(args, L"--hidden"))) return 1;
+  g_started_hidden = HasArgument(args, L"--hidden");
+  if (!CreateMainWindow(g_started_hidden)) return 1;
   Trace("window shown");
 
   UpdateTray(true);
