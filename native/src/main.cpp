@@ -498,12 +498,21 @@ double MonitorScale(HMONITOR monitor) {
   return dpi_x / 96.0;
 }
 
-/// 창이 모니터의 작업 영역(작업 표시줄 제외) 안에 다 들어오게 옮긴다 (모니터 구성이 바뀐 경우 등)
+/// 창 머리말(끌어서 옮기는 곳)을 잡을 수 없을 만큼 화면 밖에 있으면(모니터 구성이 바뀐 경우 등)
+/// 모니터의 작업 영역(작업 표시줄 제외) 안으로 옮긴다. 조금 걸쳐 둔 것은 그대로 둔다.
 RECT FitToWorkArea(const RECT& r) {
   HMONITOR monitor = ::MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
   MONITORINFO info = {sizeof info};
   if (!::GetMonitorInfoW(monitor, &info)) return r;
   const RECT& work = info.rcWork;
+  const double s = MonitorScale(monitor);
+  const RECT header = {r.left, r.top, r.right, r.top + static_cast<LONG>(40 * s)};
+  RECT visible;
+  if (::IntersectRect(&visible, &header, &work) &&
+      visible.right - visible.left >= static_cast<LONG>(150 * s) &&
+      visible.bottom - visible.top >= static_cast<LONG>(20 * s)) {
+    return r;
+  }
   const LONG width = std::min(r.right - r.left, work.right - work.left);
   const LONG height = std::min(r.bottom - r.top, work.bottom - work.top);
   const LONG left = std::max(work.left, std::min(r.left, work.right - width));
