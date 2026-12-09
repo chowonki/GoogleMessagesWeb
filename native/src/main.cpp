@@ -468,12 +468,12 @@ void SaveBounds() {
   } else {
     RECT r;
     if (!::GetWindowRect(g_hwnd, &r)) return;
-    const double s = Scale(g_hwnd);
     g_settings.Set("maximized", gm::Json::Bool(false));
-    g_settings.Set("x", gm::Json::Number(r.left / s));
-    g_settings.Set("y", gm::Json::Number(r.top / s));
-    g_settings.Set("w", gm::Json::Number((r.right - r.left) / s));
-    g_settings.Set("h", gm::Json::Number((r.bottom - r.top) / s));
+    // 화면의 실제 픽셀 좌표 그대로 저장한다. 배율이 다른 모니터가 여러 대여도 같은 자리로 돌아온다.
+    // (예전의 x·y·w·h 는 배율을 뺀 값이라, 모니터마다 배율이 다르면 정확히 되돌릴 수 없었다)
+    gm::Json bounds = gm::Json::Array();
+    for (LONG v : {r.left, r.top, r.right, r.bottom}) bounds.push(gm::Json::Number(v));
+    g_settings.Set("bounds", std::move(bounds));
   }
   g_settings.Save();
 }
@@ -522,6 +522,19 @@ RECT FitToWorkArea(const RECT& r) {
 
 /// 창을 처음 놓을 자리: 저장해 둔 자리, 없거나 화면 밖이면 주 모니터 가운데
 RECT InitialWindowRect() {
+  const gm::Json* bounds = g_settings.Get("bounds");
+  if (bounds && bounds->is_array() && bounds->items().size() == 4) {
+    const RECT r = {static_cast<LONG>(bounds->at(0).as_number()),
+                    static_cast<LONG>(bounds->at(1).as_number()),
+                    static_cast<LONG>(bounds->at(2).as_number()),
+                    static_cast<LONG>(bounds->at(3).as_number())};
+    // (모니터를 떼어 냈으면 화면 밖일 수 있다: 그때는 아래의 기본 자리로)
+    if (r.right - r.left >= 300 && r.bottom - r.top >= 300 &&
+        ::MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) {
+      return FitToWorkArea(r);
+    }
+  }
+  // 예전 버전이 저장한 값 (배율을 뺀 크기)
   double x, y, w, h;
   if (g_settings.GetNumber("x", &x) && g_settings.GetNumber("y", &y) &&
       g_settings.GetNumber("w", &w) && g_settings.GetNumber("h", &h) && w >= 300 &&
@@ -1087,9 +1100,29 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
           [](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
             LPWSTR raw = nullptr;
             args->get_Uri(&raw);
-            args->put_State(gm::IsInternalUrl(Narrow(Take(raw)))
-                                ? COREWEBVIEW2_PERMISSION_STATE_ALLOW
-                                : COREWEBVIEW2_PERMISSION_STATE_DENY);
+            COREWEBVIEW2_PERMISSION_KIND kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+            args->get_PermissionKind(&kind);
+            // Google 페이지에도 필요한 것만 준다: 알림, 붙여넣기(클립보드 읽기), 첨부 여러 개 저장.
+            // 마이크·카메라는 WebView2 가 사용자에게 묻게 하고, 나머지(위치 등)는 거부한다.
+            COREWEBVIEW2_PERMISSION_STATE state = COREWEBVIEW2_PERMISSION_STATE_DENY;
+            if (gm::IsInternalUrl(Narrow(Take(raw)))) {
+              switch (kind) {
+                case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS:
+                case COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ:
+                case COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS:
+                  state = COREWEBVIEW2_PERMISSION_STATE_ALLOW;
+                  break;
+                case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE:
+                case COREWEBVIEW2_PERMISSION_KIND_CAMERA:
+                  state = COREWEBVIEW2_PERMISSION_STATE_DEFAULT;
+                  break;
+                default:
+                  break;
+              }
+            }
+            Trace("permission: kind=" + std::to_string(static_cast<int>(kind)) +
+                  " state=" + std::to_string(static_cast<int>(state)));
+            args->put_State(state);
             return S_OK;
           })
           .Get(),
