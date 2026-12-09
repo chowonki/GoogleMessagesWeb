@@ -319,6 +319,10 @@
     // 스크립트가 만든 클릭(el.click())과 키보드(Enter·Space)로 누른 클릭은 마우스가 아니다.
     // 좌표가 (0, 0) 이라 맨 왼쪽 위 크기 조절 자리로 잘못 판단해 막아 버리면 안 된다.
     if (!e.isTrusted || (e.type === 'click' && e.detail === 0)) return null;
+    // 키보드(메뉴 키, Shift+F10)로 연 우클릭 메뉴도 마우스가 아니다 (button 이 -1 이다)
+    if (e.button < 0 || (e.type === 'contextmenu' && e.button !== 2)) return null;
+    // 페이지에서 누르고 우리 자리에서 뗀 것은 페이지가 받아야 누름 상태가 풀린다
+    if ((e.type === 'mouseup' || e.type === 'pointerup') && !downClaimed) return null;
     const zone = zoneAt(e.clientX, e.clientY);
     if (!zone) return null;
     // 손잡이에서 왼쪽 단추가 아닌 것(우클릭 메뉴 등)은 페이지로 보낸다
@@ -329,11 +333,14 @@
     return zone;
   };
 
-  window.addEventListener('pointerdown', claim, true);
+  // 마지막으로 누른 것을 우리가 가져갔는지 (뗄 때도 같은 쪽이 받는다)
+  let downClaimed = false;
+  window.addEventListener('pointerdown', (e) => { downClaimed = claim(e) !== null; }, true);
   window.addEventListener('pointerup', claim, true);
 
   window.addEventListener('mousedown', (e) => {
     const zone = claim(e);
+    downClaimed = zone !== null;
     if (!zone || e.button !== 0) return;
     if (isEdge(zone)) {
       call('gmHost', 'resize', zone);
@@ -348,6 +355,7 @@
 
   window.addEventListener('mouseup', (e) => {
     const zone = claim(e);
+    downClaimed = false;
     dragFrom = null;
     const was = pressed;
     pressed = null;

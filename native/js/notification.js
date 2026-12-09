@@ -4,12 +4,15 @@
   if (window.__gmWebBridge) return;
   window.__gmWebBridge = true;
   // 알림마다 번호를 붙여 두었다가, 눌린 알림의 번호로 그 알림을 찾는다 (최근 50개만 기억)
-  let nextKey = 0;
+  // (문서마다 다른 번호에서 시작한다: 페이지를 다시 불러온 뒤 예전 알림을 눌러도 엉뚱한 대화가 열리지 않게.
+  //  앱은 1 ~ 10억 사이의 번호만 받는다)
+  let nextKey = Math.floor(Math.random() * 5e8);
   const recent = new Map();
   const send = (title, opts, notification) => {
     let key = 0;
     if (notification) {
-      key = ++nextKey;
+      if (++nextKey >= 1e9) nextKey = 1;
+      key = nextKey;
       recent.set(key, notification);
       if (recent.size > 50) recent.delete(recent.keys().next().value);
     }
@@ -29,6 +32,10 @@
       this.onclose = null;
       this.onerror = null;
       this.onshow = null;
+      // onclick 도 진짜 알림처럼 event.target 이 이 알림인 채로 불리게 한다
+      this.addEventListener('click', (e) => {
+        if (typeof this.onclick === 'function') this.onclick.call(this, e);
+      });
       send(title, opts, this);
     }
     close() {}
@@ -59,8 +66,6 @@
   window.__gmNotificationClicked = (key) => {
     const n = recent.get(key);
     if (!n) return;
-    const ev = new Event('click');
-    if (typeof n.onclick === 'function') n.onclick(ev);
-    n.dispatchEvent(ev);
+    n.dispatchEvent(new Event('click'));
   };
 })();
