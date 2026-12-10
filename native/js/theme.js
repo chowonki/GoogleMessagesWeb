@@ -30,11 +30,11 @@
     return ctx.getImageData(0, 0, 1, 1).data;
   };
 
-  // (x, y) 에 보이는 배경색: 그 자리의 요소에서 위로 올라가며 불투명한 배경을 찾고,
+  // (x, y) 에 보이는 배경색: 그 자리에 겹친 요소들을 위에서부터 보며 불투명한 배경을 찾고,
   // 그 위에 겹친 반투명한 배경(사진 뷰어의 어두운 막 등)을 섞는다
   const backgroundAt = (x, y) => {
     const layers = [];
-    for (let el = document.elementFromPoint(x, y); el; el = el.parentElement) {
+    for (const el of document.elementsFromPoint(x, y)) {
       const c = rgba(getComputedStyle(el).backgroundColor);
       if (c[3] === 0) continue;
       layers.push(c);
@@ -74,11 +74,47 @@
   // 사진 위에 겹친 글자 층(라이브 텍스트)
   const NOT_HANDLE = INTERACTIVE + ', img, video, canvas, .gm-ocr-layer, .gm-zoom-bar';
 
+  // 머리말 위에 무언가 그려져 덮고 있는지: 그 자리에 겹친 것 중 머리말보다 위에 있는 것에
+  // 색(배경)이나 그림이 있으면 덮인 것이다. 메뉴를 열면 화면 전체에 깔리는 투명한 막은
+  // 덮은 것으로 보지 않는다.
+  const coveredAt = (header, x, y) => {
+    for (const el of document.elementsFromPoint(x, y)) {
+      if (header.contains(el) || el.contains(header)) return false;
+      if (el.matches('img, video, canvas, svg')) return true;
+      if (rgba(getComputedStyle(el).backgroundColor)[3] > 0) return true;
+    }
+    return false;
+  };
+
+  // 창 단추 자리에 걸친, 덮개(사진 뷰어) 안의 단추들이 창 단추 왼쪽으로 비켜나도록 그 단추들이 든
+  // 가로 줄의 오른쪽에 창 단추만큼 여백을 준다
+  const CAPTION_HEIGHT = 30;
+  const makeRoom = (hidden) => {
+    const width = window.innerWidth;
+    const left = width - captionWidth;
+    for (const el of document.querySelectorAll(INTERACTIVE)) {
+      if (hidden.contains(el) || el.closest('.gm-caption-room')) continue;
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 0 && r.height > 0 && r.top < CAPTION_HEIGHT && r.bottom > 0 &&
+            r.right > left && r.left < width)) continue;
+      for (let row = el.parentElement; row && row !== document.body; row = row.parentElement) {
+        const rr = row.getBoundingClientRect();
+        if (rr.top > CAPTION_HEIGHT) break;
+        if (rr.width >= width / 2 && rr.right > width - 2) {
+          row.classList.add('gm-caption-room');
+          break;
+        }
+      }
+    }
+  };
+
   // 머리말(없으면 맨 위 띠)에서 누를 것이 없는 가로 구간들: [왼쪽, 오른쪽, 왼쪽, 오른쪽, …]
-  const emptySpans = (header, bottom) => {
+  // [hidden]: 덮여서 보이지 않는 머리말. 그 안의 것은 보지 않는다.
+  const emptySpans = (header, bottom, hidden) => {
     const limit = window.innerWidth - captionWidth;
     const taken = [];
     for (const el of (header || document).querySelectorAll(header ? INTERACTIVE : NOT_HANDLE)) {
+      if (hidden && hidden.contains(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < bottom &&
           r.right > 0 && r.left < limit) {
@@ -111,17 +147,18 @@
     let header = findHeader();
     // 사진 뷰어처럼 화면 전체를 덮는 것이 머리말 위에 떠 있으면 머리말이 없는 화면처럼
     // 맨 위 띠의 빈 곳을 손잡이로 쓴다 (시작 화면은 아니다)
-    let covered = false;
+    let hidden = null;
     if (header) {
       const r = header.getBoundingClientRect();
-      const top = document.elementFromPoint(width / 2, Math.max(2, Math.min(r.height / 2, 20)));
-      if (top && !header.contains(top)) {
-        covered = true;
+      if (coveredAt(header, width / 2, Math.max(2, Math.min(r.height / 2, 20)))) {
+        hidden = header;
         header = null;
+        if (captionWidth) makeRoom(hidden);
       }
     }
+    const covered = !!hidden;
     const height = header ? Math.round(header.getBoundingClientRect().height) : 0;
-    const spans = captionWidth ? emptySpans(header, height || STRIP_HEIGHT) : [];
+    const spans = captionWidth ? emptySpans(header, height || STRIP_HEIGHT, hidden) : [];
     // 처음의 빈 문서도 시작 화면이다. 로그인 같은 다른 사이트의 화면에는 머리말이 원래 없으므로
     // 시작 화면으로 보지 않는다
     const splash = !header && !covered &&
@@ -151,6 +188,8 @@
       const style = document.createElement('style');
       style.textContent =
         `mw-branded-header .container { padding-right: ${captionWidth}px !important; ` +
+        'box-sizing: border-box !important; } ' +
+        `.gm-caption-room { padding-right: ${captionWidth}px !important; ` +
         'box-sizing: border-box !important; }';
       document.head.appendChild(style);
     }

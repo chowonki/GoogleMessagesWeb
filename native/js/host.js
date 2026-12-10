@@ -83,7 +83,9 @@
   // 앱이 띄운 오류 화면에서는 창 단추를 늘 보여 준다
   const errorPage = () =>
     !!document.documentElement && document.documentElement.hasAttribute('data-gm-error');
-  const visible = () => shown || errorPage();
+  // 동영상 같은 것을 전체 화면으로 보는 동안에는 창 단추를 숨기고 맨 위도 페이지에 맡긴다
+  const fullscreen = () => !!document.fullscreenElement;
+  const visible = () => (shown || errorPage()) && !fullscreen();
 
   const showAfter = (ms) => {
     clearTimeout(showTimer);
@@ -198,22 +200,27 @@
     } catch (e) {}
   };
 
-  // 다른 것이 맨 위 층에 올라오면(대화상자·팝오버가 열리면) 창 단추를 다시 그 위로 올린다
-  let topLayerCount = -1;
+  // 다른 것이 맨 위 층에 올라오면(대화상자·팝오버가 열리면) 창 단추를 다시 그 위로 올린다.
+  // 지난번에 올렸을 때 열려 있지 않던 것이 열려 있으면 그것이 창 단추 위에 있다.
+  let below = new Set();
   const checkTopLayer = () => {
-    let count = 0;
+    if (!host || fullscreen()) return;
+    let open = [];
     try {
-      count = document.querySelectorAll(':popover-open, dialog:modal, :fullscreen').length;
+      open = [...document.querySelectorAll(':popover-open, dialog:modal')].filter((el) => el !== host);
     } catch (e) {}
-    const ours = host && host.isConnected && host.matches(':popover-open') ? 1 : 0;
-    if (count - ours !== topLayerCount || !ours) {
-      topLayerCount = count - ours;
-      raise();
-    }
+    const ours = host.isConnected && host.matches(':popover-open');
+    const fresh = open.some((el) => !below.has(el));
+    below = new Set(open);
+    if (!ours || fresh) raise();
   };
   document.addEventListener('toggle', (e) => {
     if (e.target !== host) setTimeout(checkTopLayer, 0);
   }, true);
+  document.addEventListener('fullscreenchange', () => {
+    leave();
+    paint();
+  });
 
   const paint = () => {
     build();
@@ -288,7 +295,7 @@
   // (x, y) 가 무엇을 하는 자리인지: 크기 조절 가장자리, 창 단추, 손잡이, 또는 페이지(null)
   const zoneAt = (x, y) => {
     const width = window.innerWidth;
-    if (x < 0 || y < 0 || x >= width) return null;
+    if (x < 0 || y < 0 || x >= width || fullscreen()) return null;
     if (!maximized && y < EDGE) {
       return x < CORNER ? 'nw' : x >= width - CORNER ? 'ne' : 'n';
     }
