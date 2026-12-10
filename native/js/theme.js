@@ -30,13 +30,26 @@
     return ctx.getImageData(0, 0, 1, 1).data;
   };
 
-  // (x, y) 에 보이는 불투명한 배경색: 그 자리의 요소에서 위로 올라가며 찾는다
+  // (x, y) 에 보이는 배경색: 그 자리의 요소에서 위로 올라가며 불투명한 배경을 찾고,
+  // 그 위에 겹친 반투명한 배경(사진 뷰어의 어두운 막 등)을 섞는다
   const backgroundAt = (x, y) => {
+    const layers = [];
     for (let el = document.elementFromPoint(x, y); el; el = el.parentElement) {
       const c = rgba(getComputedStyle(el).backgroundColor);
-      if (c[3] >= 230) return (c[0] << 16) | (c[1] << 8) | c[2];
+      if (c[3] === 0) continue;
+      layers.push(c);
+      if (c[3] >= 230) break;
     }
-    return null;
+    const base = layers.pop();
+    if (!base || base[3] < 230) return null;
+    let [r, g, b] = base;
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const a = layers[i][3] / 255;
+      r = layers[i][0] * a + r * (1 - a);
+      g = layers[i][1] * a + g * (1 - a);
+      b = layers[i][2] * a + b * (1 - a);
+    }
+    return (Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(b);
   };
 
   // 화면 맨 위를 가로로 꽉 채운 머리말. Google 메시지의 머리말이 없으면 모양으로 찾는다.
@@ -57,11 +70,15 @@
     '[role="link"], [role="menuitem"], [role="tab"], [contenteditable=""], ' +
     '[contenteditable="true"], [tabindex]:not([tabindex="-1"])';
 
+  // 머리말이 없을 때(사진 뷰어 등) 맨 위 띠에서 손잡이로 쓰지 않을 것: 누를 것, 사진·영상,
+  // 사진 위에 겹친 글자 층(라이브 텍스트)
+  const NOT_HANDLE = INTERACTIVE + ', img, video, canvas, .gm-ocr-layer, .gm-zoom-bar';
+
   // 머리말(없으면 맨 위 띠)에서 누를 것이 없는 가로 구간들: [왼쪽, 오른쪽, 왼쪽, 오른쪽, …]
   const emptySpans = (header, bottom) => {
     const limit = window.innerWidth - captionWidth;
     const taken = [];
-    for (const el of (header || document).querySelectorAll(INTERACTIVE)) {
+    for (const el of (header || document).querySelectorAll(header ? INTERACTIVE : NOT_HANDLE)) {
       const r = el.getBoundingClientRect();
       if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < bottom &&
           r.right > 0 && r.left < limit) {
@@ -76,7 +93,7 @@
       if (left - from >= MIN_GAP) {
         // 메뉴·대화상자 같은 것이 그 자리를 덮고 있으면 손잡이로 쓰지 않는다
         const top = document.elementFromPoint((from + left) / 2, bottom / 2);
-        const free = header ? header.contains(top) : top && !top.closest(INTERACTIVE);
+        const free = header ? header.contains(top) : top && !top.closest(NOT_HANDLE);
         if (free) spans.push(Math.round(from), Math.round(left));
       }
       from = Math.max(from, right);
@@ -91,12 +108,23 @@
     // 창 단추가 놓이는 자리(오른쪽 위)의 색
     const color = backgroundAt(width - Math.max(captionWidth / 2, 8), 6);
     if (color === null) return;
-    const header = findHeader();
+    let header = findHeader();
+    // 사진 뷰어처럼 화면 전체를 덮는 것이 머리말 위에 떠 있으면 머리말이 없는 화면처럼
+    // 맨 위 띠의 빈 곳을 손잡이로 쓴다 (시작 화면은 아니다)
+    let covered = false;
+    if (header) {
+      const r = header.getBoundingClientRect();
+      const top = document.elementFromPoint(width / 2, Math.max(2, Math.min(r.height / 2, 20)));
+      if (top && !header.contains(top)) {
+        covered = true;
+        header = null;
+      }
+    }
     const height = header ? Math.round(header.getBoundingClientRect().height) : 0;
     const spans = captionWidth ? emptySpans(header, height || STRIP_HEIGHT) : [];
     // 처음의 빈 문서도 시작 화면이다. 로그인 같은 다른 사이트의 화면에는 머리말이 원래 없으므로
     // 시작 화면으로 보지 않는다
-    const splash = !header &&
+    const splash = !header && !covered &&
       (location.hostname === 'messages.google.com' || location.protocol === 'about:');
     const key = [color, height, splash, ...spans].join();
     if (key === sent) return;

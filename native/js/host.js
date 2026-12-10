@@ -147,7 +147,8 @@
     host = document.createElement('div');
     host.setAttribute('aria-hidden', 'true');
     css(host, {
-      all: 'initial', position: 'fixed', top: '0', right: '0',
+      all: 'initial', position: 'fixed', top: '0', right: '0', left: 'auto', bottom: 'auto',
+      margin: '0', padding: '0', border: '0', background: 'transparent', overflow: 'visible',
       width: `${BUTTON * NAMES.length}px`, height: `${BUTTON}px`,
       'z-index': '2147483647', 'pointer-events': 'none', opacity: '0',
       transition: 'opacity 220ms',
@@ -183,7 +184,36 @@
     row.appendChild(tip);
     root.appendChild(row);
     document.documentElement.appendChild(host);
+    // 사진 뷰어 같은 대화상자는 브라우저의 맨 위 층(top layer)에 그려져 z-index 와 상관없이
+    // 창 단추를 덮는다. 창 단추도 그 층에 올린다.
+    if (typeof host.showPopover === 'function') host.setAttribute('popover', 'manual');
   };
+
+  // 창 단추를 맨 위 층의 가장 위로 올린다 (나중에 연 것이 위에 온다)
+  const raise = () => {
+    if (!host || !host.isConnected || typeof host.showPopover !== 'function') return;
+    try {
+      if (host.matches(':popover-open')) host.hidePopover();
+      host.showPopover();
+    } catch (e) {}
+  };
+
+  // 다른 것이 맨 위 층에 올라오면(대화상자·팝오버가 열리면) 창 단추를 다시 그 위로 올린다
+  let topLayerCount = -1;
+  const checkTopLayer = () => {
+    let count = 0;
+    try {
+      count = document.querySelectorAll(':popover-open, dialog:modal, :fullscreen').length;
+    } catch (e) {}
+    const ours = host && host.isConnected && host.matches(':popover-open') ? 1 : 0;
+    if (count - ours !== topLayerCount || !ours) {
+      topLayerCount = count - ours;
+      raise();
+    }
+  };
+  document.addEventListener('toggle', (e) => {
+    if (e.target !== host) setTimeout(checkTopLayer, 0);
+  }, true);
 
   const paint = () => {
     build();
@@ -191,6 +221,7 @@
     if (!host.isConnected && document.documentElement) {
       document.documentElement.appendChild(host);
     }
+    checkTopLayer();
     const on = visible();
     const rest = dark ? 'rgba(227,227,227,0.78)' : 'rgba(31,31,31,0.78)';
     for (const name of NAMES) {
@@ -381,4 +412,6 @@
   });
   if (document.documentElement) paint();
   document.addEventListener('DOMContentLoaded', paint);
+  // (열고 닫을 때 신호가 없는 것도 있으므로 가끔 확인한다)
+  setInterval(checkTopLayer, 1000);
 })();
