@@ -83,7 +83,9 @@
   // 앱이 띄운 오류 화면에서는 창 단추를 늘 보여 준다
   const errorPage = () =>
     !!document.documentElement && document.documentElement.hasAttribute('data-gm-error');
-  const visible = () => shown || errorPage();
+  // 동영상 같은 것을 전체 화면으로 보는 동안에는 창 단추를 숨기고 맨 위도 페이지에 맡긴다
+  const fullscreen = () => !!document.fullscreenElement;
+  const visible = () => (shown || errorPage()) && !fullscreen();
 
   const showAfter = (ms) => {
     clearTimeout(showTimer);
@@ -147,7 +149,8 @@
     host = document.createElement('div');
     host.setAttribute('aria-hidden', 'true');
     css(host, {
-      all: 'initial', position: 'fixed', top: '0', right: '0',
+      all: 'initial', position: 'fixed', top: '0', right: '0', left: 'auto', bottom: 'auto',
+      margin: '0', padding: '0', border: '0', background: 'transparent', overflow: 'visible',
       width: `${BUTTON * NAMES.length}px`, height: `${BUTTON}px`,
       'z-index': '2147483647', 'pointer-events': 'none', opacity: '0',
       transition: 'opacity 220ms',
@@ -183,7 +186,41 @@
     row.appendChild(tip);
     root.appendChild(row);
     document.documentElement.appendChild(host);
+    // 사진 뷰어 같은 대화상자는 브라우저의 맨 위 층(top layer)에 그려져 z-index 와 상관없이
+    // 창 단추를 덮는다. 창 단추도 그 층에 올린다.
+    if (typeof host.showPopover === 'function') host.setAttribute('popover', 'manual');
   };
+
+  // 창 단추를 맨 위 층의 가장 위로 올린다 (나중에 연 것이 위에 온다)
+  const raise = () => {
+    if (!host || !host.isConnected || typeof host.showPopover !== 'function') return;
+    try {
+      if (host.matches(':popover-open')) host.hidePopover();
+      host.showPopover();
+    } catch (e) {}
+  };
+
+  // 다른 것이 맨 위 층에 올라오면(대화상자·팝오버가 열리면) 창 단추를 다시 그 위로 올린다.
+  // 지난번에 올렸을 때 열려 있지 않던 것이 열려 있으면 그것이 창 단추 위에 있다.
+  let below = new Set();
+  const checkTopLayer = () => {
+    if (!host || fullscreen()) return;
+    let open = [];
+    try {
+      open = [...document.querySelectorAll(':popover-open, dialog:modal')].filter((el) => el !== host);
+    } catch (e) {}
+    const ours = host.isConnected && host.matches(':popover-open');
+    const fresh = open.some((el) => !below.has(el));
+    below = new Set(open);
+    if (!ours || fresh) raise();
+  };
+  document.addEventListener('toggle', (e) => {
+    if (e.target !== host) setTimeout(checkTopLayer, 0);
+  }, true);
+  document.addEventListener('fullscreenchange', () => {
+    leave();
+    paint();
+  });
 
   const paint = () => {
     build();
@@ -191,6 +228,7 @@
     if (!host.isConnected && document.documentElement) {
       document.documentElement.appendChild(host);
     }
+    checkTopLayer();
     const on = visible();
     const rest = dark ? 'rgba(227,227,227,0.78)' : 'rgba(31,31,31,0.78)';
     for (const name of NAMES) {
@@ -257,7 +295,7 @@
   // (x, y) 가 무엇을 하는 자리인지: 크기 조절 가장자리, 창 단추, 손잡이, 또는 페이지(null)
   const zoneAt = (x, y) => {
     const width = window.innerWidth;
-    if (x < 0 || y < 0 || x >= width) return null;
+    if (x < 0 || y < 0 || x >= width || fullscreen()) return null;
     if (!maximized && y < EDGE) {
       return x < CORNER ? 'nw' : x >= width - CORNER ? 'ne' : 'n';
     }
@@ -381,4 +419,6 @@
   });
   if (document.documentElement) paint();
   document.addEventListener('DOMContentLoaded', paint);
+  // (열고 닫을 때 신호가 없는 것도 있으므로 가끔 확인한다)
+  setInterval(checkTopLayer, 1000);
 })();
