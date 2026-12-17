@@ -271,3 +271,5 @@ Check 'profile saved in Data' (Test-Path (Join-Path $root 'Data\WebView2'))
 
 if ($script:failed) { throw "$($script:failed) check(s) failed" }
 Write-Host 'smoke test passed'
+# (마지막으로 실행한 프로그램의 끝 코드(ocr_test 의 3 등)가 이 스크립트의 결과가 되지 않게 한다)
+exit 0

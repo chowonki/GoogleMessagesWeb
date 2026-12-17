@@ -324,6 +324,7 @@ bool g_quitting = false;
 bool g_maximized = false;
 bool g_show_maximized = false;  // 숨긴 채로 시작했다: 처음 보일 때 최대화한다
 bool g_tray_added = false;
+HMONITOR g_zoom_monitor = nullptr;  // 최대화한 창의 여백(작업 표시줄 자동 숨김)을 맞춘 모니터
 int g_unread = 0;               // 안 읽은 개수. 제목이 "(9+)" 이면 10 (9개보다 많다)
 std::wstring g_unread_text;     // 사람에게 보이는 개수: "3", "9+"
 int g_badge_shown = 0;
@@ -1477,6 +1478,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     case WM_NCCALCSIZE: {
       // 제목 표시줄을 없앤다: 왼쪽·오른쪽·아래 테두리는 기본대로 두고 위쪽만 창 끝까지 쓴다
       RECT* rect = reinterpret_cast<RECT*>(lparam);
+      const RECT proposed = *rect;  // 새 창 자리 (화면 좌표)
       const LONG top = rect->top;
       const LRESULT result = ::DefWindowProcW(hwnd, message, wparam, lparam);
       rect->top = top;
@@ -1488,8 +1490,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         // 작업 표시줄을 자동으로 숨기면 최대화한 창이 화면을 빈틈없이 덮어 전체 화면 앱으로
         // 여겨지고, 마우스를 가장자리로 가져가도 작업 표시줄이 나오지 않는다.
         // 작업 표시줄이 숨어 있는 쪽을 2픽셀 비워 둔다.
+        // (창이 옮겨 갈 모니터: 아직 창은 예전 자리에 있으므로 새 자리로 찾는다)
+        const HMONITOR monitor = ::MonitorFromRect(&proposed, MONITOR_DEFAULTTONEAREST);
+        g_zoom_monitor = monitor;
         MONITORINFO info = {sizeof info};
-        if (::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info)) {
+        if (::GetMonitorInfoW(monitor, &info)) {
           for (UINT edge : {ABE_BOTTOM, ABE_TOP, ABE_LEFT, ABE_RIGHT}) {
             APPBARDATA bar = {sizeof bar};
             bar.uEdge = edge;
@@ -1542,6 +1547,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       // 창이 보이거나 숨겨질 때 (WM_SHOWWINDOW 는 SW_SHOWNORMAL 등에서는 오지 않는다)
       const WINDOWPOS* pos = reinterpret_cast<const WINDOWPOS*>(lparam);
       if (pos->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) SyncWebViewVisibility();
+      // 최대화한 채 다른 모니터로 옮겼는데 크기가 같으면 WM_NCCALCSIZE 가 오지 않는다:
+      // 작업 표시줄 자동 숨김 여백을 새 모니터에 맞게 다시 계산하게 한다
+      static bool refreshing = false;
+      if (!refreshing && ::IsZoomed(hwnd) &&
+          ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != g_zoom_monitor) {
+        refreshing = true;
+        ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                       SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                           SWP_NOACTIVATE);
+        refreshing = false;
+      }
       break;  // WM_SIZE·WM_MOVE 를 받도록 기본 처리로 넘긴다
     }
 
@@ -1961,7 +1977,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ wchar_t*
   g_close_to_tray = g_settings.GetBool("closeToTray", true);
   g_always_on_top = g_settings.GetBool("alwaysOnTop", false);
   g_autostart = AutostartEnabled();
-  if (g_autostart) RefreshAutostart();
+  // (작업 관리자에서 꺼 둔 동안에도 경로는 고쳐 둔다: 나중에 다시 켜면 이 파일이 실행된다)
+  RefreshAutostart();
   // (시험용: 기록을 켰을 때만, 처음 여는 주소를 바꿔 오류 화면을 볼 수 있다)
   if (g_tracing && !EnvVar(L"GM_TRACE_URL").empty()) g_first_url = EnvVar(L"GM_TRACE_URL");
   LoadPageChrome();

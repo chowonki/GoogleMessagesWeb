@@ -31,8 +31,11 @@
   };
 
   // (x, y) 에 보이는 배경색: 그 자리에 겹친 요소들을 위에서부터 보며 불투명한 배경을 찾고,
-  // 그 위에 겹친 반투명한 배경(사진 뷰어의 어두운 막 등)을 섞는다
+  // 그 위에 겹친 반투명한 배경(사진 뷰어의 어두운 막 등)을 섞는다.
+  // [guessed]: 모달 대화상자에 가려 그 아래 바탕을 짐작했다 (실제 색과 다를 수 있다)
+  let guessed = false;
   const backgroundAt = (x, y) => {
+    guessed = false;
     const layers = [];
     const seen = new Set();
     // 배경을 하나 더 본다. 불투명하면 true (더 아래는 보이지 않는다)
@@ -48,10 +51,12 @@
     let opaque = stack.some(add);
     // 모달 대화상자가 열려 있으면 그 밖의 요소(본문)는 이 목록에서 빠진다: 맨 위 요소의
     // 조상을 따라 그 아래 바탕을 마저 찾는다
+    const inStack = opaque;
     for (let el = stack.length ? stack[0].parentElement : null; el && !opaque; el = el.parentElement) {
       opaque = add(el);
     }
     if (!opaque && document.body) opaque = add(document.body);
+    guessed = opaque && !inStack;
     const base = layers.pop();
     if (!base || base[3] < 230) return null;
     let [r, g, b] = base;
@@ -95,17 +100,35 @@
   // 덮은 것으로 보지 않는다.
   const coveredAt = (header, x, y) => {
     for (const el of document.elementsFromPoint(x, y)) {
-      if (header.contains(el) || el.contains(header)) return false;
+      if (header.contains(el)) return false;
+      if (el.contains(header)) {
+        // 머리말을 지나치고 그 조상에 왔다: 모달 대화상자가 열려 있으면 그 밖의 것(머리말)은
+        // 누를 수 없게 되어 이 목록에서 빠진다. 대화상자 아래에 깔린 것이다.
+        try {
+          return !!document.querySelector('dialog:modal');
+        } catch (e) {
+          return false;
+        }
+      }
       if (el.matches('img, video, canvas, svg')) return true;
       if (rgba(getComputedStyle(el).backgroundColor)[3] > 0) return true;
     }
     return false;
   };
 
-  // 메뉴 등이 열릴 때 화면 전체에 까는 투명한 막 (누르면 메뉴가 닫힌다)
-  const transparentBackdrop = (el) => {
+  // 누르면 그 위의 것이 닫히는 막: 메뉴가 깐 투명한 막, 사진 뷰어 위에 뜬 대화상자의 어두운 막.
+  // 사진 뷰어 자신의 막은 아니다 (사진 뷰어 위의 빈 곳은 창을 끄는 손잡이다).
+  const VIEWER = 'mws-lightbox';
+  const closingBackdrop = (el) => {
     const backdrop = el.closest('.cdk-overlay-backdrop');
-    return !!backdrop && rgba(getComputedStyle(backdrop).backgroundColor)[3] === 0;
+    if (!backdrop) return false;
+    if (rgba(getComputedStyle(backdrop).backgroundColor)[3] === 0) return true;
+    // 막 다음(같은 덩어리 안)에 오는 내용이 사진 뷰어인지 본다. 다음 막이 나오면 거기까지다.
+    for (let next = backdrop.nextElementSibling; next; next = next.nextElementSibling) {
+      if (next.classList.contains('cdk-overlay-backdrop')) break;
+      if (next.matches(VIEWER) || next.querySelector(VIEWER)) return false;
+    }
+    return true;
   };
 
   // 창 단추 자리에 걸친, 덮개(사진 뷰어) 안의 단추들이 창 단추 왼쪽으로 비켜나도록 그 단추들이 든
@@ -150,10 +173,10 @@
     for (const [left, right] of taken) {
       if (left - from >= MIN_GAP) {
         // 메뉴·대화상자 같은 것이 그 자리를 덮고 있으면 손잡이로 쓰지 않는다. 머리말이 없을 때도
-        // 메뉴가 깐 투명한 막 위는 비워 둔다: 누르면 메뉴가 닫혀야 한다.
+        // 누르면 메뉴·대화상자가 닫히는 막 위는 비워 둔다.
         const top = document.elementFromPoint((from + left) / 2, bottom / 2);
         const free = header ? header.contains(top) :
-          top && !top.closest(NOT_HANDLE) && !transparentBackdrop(top);
+          top && !top.closest(NOT_HANDLE) && !closingBackdrop(top);
         if (free) spans.push(Math.round(from), Math.round(left));
       }
       from = Math.max(from, right);
@@ -180,7 +203,8 @@
         if (captionWidth) makeRoom(hidden);
       }
     }
-    const covered = !!hidden;
+    // (짐작한 색도 지금만 쓰고 저장하지 않게 덮인 것으로 알린다)
+    const covered = !!hidden || guessed;
     const height = header ? Math.round(header.getBoundingClientRect().height) : 0;
     const spans = captionWidth ? emptySpans(header, height || STRIP_HEIGHT, hidden) : [];
     // 처음의 빈 문서도 시작 화면이다. 로그인 같은 다른 사이트의 화면에는 머리말이 원래 없으므로

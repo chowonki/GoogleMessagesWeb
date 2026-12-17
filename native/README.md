@@ -94,7 +94,8 @@ GitHub Actions 가 빌드·확인·게시까지 합니다. 개발 PC에서 할 �
    `v<버전>` 릴리스로 `GoogleMessagesWeb-Portable-<버전>.zip` 을 게시한다.
 
 이미 게시된 버전이면 건너뛰고, 빌드나 확인이 실패하면 게시하지 않습니다.
-Actions 화면에서 `Release` 를 수동으로 실행해도 됩니다.
+Actions 화면에서 `Release` 를 수동으로 실행해도 됩니다. 이때 브랜치는 main 이어야 합니다
+(다른 브랜치를 고르면 아무것도 게시하지 않고 끝납니다).
 
 ## 참고
 
