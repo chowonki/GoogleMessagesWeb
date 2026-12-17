@@ -1,4 +1,4 @@
-# Windows 네이티브(C++) 앱을 빌드해 포터블 묶음을 만든다.
+﻿# Windows 네이티브(C++) 앱을 빌드해 포터블 묶음을 만든다.
 #   native\dist\GoogleMessagesWeb-Portable\
 #     GoogleMessagesWeb.exe   프로그램 (이 파일 하나가 전부다)
 #     Data\                   설정·로그인 정보 (처음에는 비어 있다)

@@ -135,6 +135,12 @@ int main() {
   CHECK(gm::UnreadFromTitle("(3) Google 메시지") == 3);
   CHECK(gm::UnreadFromTitle("(12) Messages") == 12);
   CHECK(gm::UnreadFromTitle("(9+) Messages") == 9);
+  {
+    bool more = true;
+    CHECK(gm::UnreadFromTitle("(3) Messages", &more) == 3 && !more);
+    CHECK(gm::UnreadFromTitle("(9+) Messages", &more) == 9 && more);
+    CHECK(gm::UnreadFromTitle("(9+ Messages", &more) == 0 && !more);
+  }
   CHECK(gm::UnreadFromTitle("Google 메시지") == 0);
   CHECK(gm::UnreadFromTitle("(abc) x") == 0);
   CHECK(gm::UnreadFromTitle("(3 x") == 0);

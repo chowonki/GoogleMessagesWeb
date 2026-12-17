@@ -424,7 +424,8 @@ bool IsExternalUrl(const std::string& url) {
 }
 
 // ───────── 그 밖 ─────────
-int UnreadFromTitle(const std::string& title) {
+int UnreadFromTitle(const std::string& title, bool* more) {
+  if (more) *more = false;
   if (title.size() < 3 || title[0] != '(') return 0;
   size_t i = 1;
   long count = 0;
@@ -433,8 +434,13 @@ int UnreadFromTitle(const std::string& title) {
     ++i;
   }
   if (i == 1) return 0;
-  if (i < title.size() && title[i] == '+') ++i;
+  bool plus = false;
+  if (i < title.size() && title[i] == '+') {
+    plus = true;
+    ++i;
+  }
   if (i >= title.size() || title[i] != ')') return 0;
+  if (more) *more = plus;
   return static_cast<int>(count);
 }
 

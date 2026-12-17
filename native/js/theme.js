@@ -34,12 +34,24 @@
   // 그 위에 겹친 반투명한 배경(사진 뷰어의 어두운 막 등)을 섞는다
   const backgroundAt = (x, y) => {
     const layers = [];
-    for (const el of document.elementsFromPoint(x, y)) {
+    const seen = new Set();
+    // 배경을 하나 더 본다. 불투명하면 true (더 아래는 보이지 않는다)
+    const add = (el) => {
+      if (seen.has(el)) return false;
+      seen.add(el);
       const c = rgba(getComputedStyle(el).backgroundColor);
-      if (c[3] === 0) continue;
+      if (c[3] === 0) return false;
       layers.push(c);
-      if (c[3] >= 230) break;
+      return c[3] >= 230;
+    };
+    const stack = document.elementsFromPoint(x, y);
+    let opaque = stack.some(add);
+    // 모달 대화상자가 열려 있으면 그 밖의 요소(본문)는 이 목록에서 빠진다: 맨 위 요소의
+    // 조상을 따라 그 아래 바탕을 마저 찾는다
+    for (let el = stack.length ? stack[0].parentElement : null; el && !opaque; el = el.parentElement) {
+      opaque = add(el);
     }
+    if (!opaque && document.body) opaque = add(document.body);
     const base = layers.pop();
     if (!base || base[3] < 230) return null;
     let [r, g, b] = base;
@@ -52,11 +64,15 @@
     return (Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(b);
   };
 
+  // 화면 너비: 문서에 세로 스크롤 막대가 있으면 그 너비를 뺀다. 창 단추(position:fixed)는
+  // 스크롤 막대 왼쪽에 붙는다.
+  const viewWidth = () => document.documentElement.clientWidth || window.innerWidth;
+
   // 화면 맨 위를 가로로 꽉 채운 머리말. Google 메시지의 머리말이 없으면 모양으로 찾는다.
   const findHeader = () => {
     const known = document.querySelector('mw-branded-header');
     if (known && known.getBoundingClientRect().height > 0) return known;
-    const width = window.innerWidth;
+    const width = viewWidth();
     for (let el = document.elementFromPoint(width / 2, 3); el; el = el.parentElement) {
       const r = el.getBoundingClientRect();
       if (r.top <= 1 && r.width >= width - 2 && r.height >= 40 && r.height <= 80) {
@@ -86,11 +102,17 @@
     return false;
   };
 
+  // 메뉴 등이 열릴 때 화면 전체에 까는 투명한 막 (누르면 메뉴가 닫힌다)
+  const transparentBackdrop = (el) => {
+    const backdrop = el.closest('.cdk-overlay-backdrop');
+    return !!backdrop && rgba(getComputedStyle(backdrop).backgroundColor)[3] === 0;
+  };
+
   // 창 단추 자리에 걸친, 덮개(사진 뷰어) 안의 단추들이 창 단추 왼쪽으로 비켜나도록 그 단추들이 든
   // 가로 줄의 오른쪽에 창 단추만큼 여백을 준다
   const CAPTION_HEIGHT = 30;
   const makeRoom = (hidden) => {
-    const width = window.innerWidth;
+    const width = viewWidth();
     const left = width - captionWidth;
     for (const el of document.querySelectorAll(INTERACTIVE)) {
       if (hidden.contains(el) || el.closest('.gm-caption-room')) continue;
@@ -111,7 +133,7 @@
   // 머리말(없으면 맨 위 띠)에서 누를 것이 없는 가로 구간들: [왼쪽, 오른쪽, 왼쪽, 오른쪽, …]
   // [hidden]: 덮여서 보이지 않는 머리말. 그 안의 것은 보지 않는다.
   const emptySpans = (header, bottom, hidden) => {
-    const limit = window.innerWidth - captionWidth;
+    const limit = viewWidth() - captionWidth;
     const taken = [];
     for (const el of (header || document).querySelectorAll(header ? INTERACTIVE : NOT_HANDLE)) {
       if (hidden && hidden.contains(el)) continue;
@@ -127,9 +149,11 @@
     let from = 0;
     for (const [left, right] of taken) {
       if (left - from >= MIN_GAP) {
-        // 메뉴·대화상자 같은 것이 그 자리를 덮고 있으면 손잡이로 쓰지 않는다
+        // 메뉴·대화상자 같은 것이 그 자리를 덮고 있으면 손잡이로 쓰지 않는다. 머리말이 없을 때도
+        // 메뉴가 깐 투명한 막 위는 비워 둔다: 누르면 메뉴가 닫혀야 한다.
         const top = document.elementFromPoint((from + left) / 2, bottom / 2);
-        const free = header ? header.contains(top) : top && !top.closest(NOT_HANDLE);
+        const free = header ? header.contains(top) :
+          top && !top.closest(NOT_HANDLE) && !transparentBackdrop(top);
         if (free) spans.push(Math.round(from), Math.round(left));
       }
       from = Math.max(from, right);
@@ -139,7 +163,7 @@
 
   let sent = '';
   const report = () => {
-    const width = window.innerWidth;
+    const width = viewWidth();
     if (document.hidden || !document.body || width < 40) return;
     // 창 단추가 놓이는 자리(오른쪽 위)의 색
     const color = backgroundAt(width - Math.max(captionWidth / 2, 8), 6);
@@ -163,10 +187,11 @@
     // 시작 화면으로 보지 않는다
     const splash = !header && !covered &&
       (location.hostname === 'messages.google.com' || location.protocol === 'about:');
-    const key = [color, height, splash, ...spans].join();
+    const key = [color, height, splash, covered, ...spans].join();
     if (key === sent) return;
     try {
-      window.flutter_inappwebview.callHandler('gmTheme', color, height, spans, splash);
+      // covered: 머리말이 덮여 있다. 이때의 색(어두운 막)은 앱이 다음 시작 때 쓰도록 저장하지 않는다.
+      window.flutter_inappwebview.callHandler('gmTheme', color, height, spans, splash, covered);
       sent = key;
     } catch (e) {
       // 앱과의 연결이 아직 준비되지 않음: 다음 기회에 다시 보낸다

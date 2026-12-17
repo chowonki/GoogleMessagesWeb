@@ -1,4 +1,4 @@
-# 빌드한 앱을 실제로 띄워 보고 마우스로 창 단추·끌기·크기 조절을 해 본다 (Actions 에서 실행).
+﻿# 빌드한 앱을 실제로 띄워 보고 마우스로 창 단추·끌기·크기 조절을 해 본다 (Actions 에서 실행).
 # 먼저 native\build.ps1 로 native\dist\GoogleMessagesWeb-Portable 을 만들어 두어야 한다.
 # 결과: native\dist\smoke\ 에 화면 그림(png)과 기록(trace.log).
 $ErrorActionPreference = 'Stop'
@@ -252,13 +252,16 @@ $font = New-Object System.Drawing.Font 'Arial', 40
 $g.DrawString('Hello 010-1234-5678', $font, [System.Drawing.Brushes]::Black, 20, 40)
 $bmp.Save($png); $g.Dispose(); $bmp.Dispose()
 $ocr = (& $ocrTest $png | Out-String).Trim()
-Write-Host "ocr: $ocr"
+$ocrCode = $LASTEXITCODE
+Write-Host "ocr: $ocr (exit $ocrCode)"
 Check 'ocr returns a result' ($ocr -match '^\{"ok":(true|false)')
-if ($ocr -match '"ok":true') {
-    $text = ([regex]::Matches($ocr, '"t":"([^"]*)"') | ForEach-Object { $_.Groups[1].Value }) -join ''
-    Check 'ocr reads the text' ($text -match '1234' -and $ocr -match '"w":640,"h":160') $text
-} else {
+# 끝 코드 3 은 이 PC 에 OCR 언어가 없다는 뜻이다. 그 밖의 실패는 글자 인식이 고장 난 것이다.
+if ($ocrCode -eq 3) {
     Write-Host 'SKIP  ocr reads the text  (no OCR language on this machine)' -ForegroundColor Yellow
+} else {
+    $text = ([regex]::Matches($ocr, '"t":"([^"]*)"') | ForEach-Object { $_.Groups[1].Value }) -join ''
+    Check 'ocr reads the text' ($ocrCode -eq 0 -and $ocr -match '^\{"ok":true' -and
+        $text -match '1234' -and $ocr -match '"w":640,"h":160') $text
 }
 
 $prefs = Join-Path $root 'Data\shared_preferences.json'
