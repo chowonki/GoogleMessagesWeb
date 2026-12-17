@@ -49,14 +49,32 @@
     };
     const stack = document.elementsFromPoint(x, y);
     let opaque = stack.some(add);
-    // 모달 대화상자가 열려 있으면 그 밖의 요소(본문)는 이 목록에서 빠진다: 맨 위 요소의
-    // 조상을 따라 그 아래 바탕을 마저 찾는다
-    const inStack = opaque;
+    // 모달 대화상자가 열려 있으면 그 밖의 요소(본문)는 이 목록에서 빠진다: 대화상자의 막과
+    // 맨 위 요소의 조상을 따라 그 아래 바탕을 마저 찾는다
+    if (opaque) return blend(layers);
+    let modal = null;
+    try {
+      modal = [...document.querySelectorAll('dialog:modal')].pop() || null;
+    } catch (e) {}
+    if (!modal) return null;
+    // 대화상자 뒤를 어둡게 덮는 막(::backdrop)도 그 아래에 겹쳐 있다
+    try {
+      const c = rgba(getComputedStyle(modal, '::backdrop').backgroundColor);
+      if (c[3] > 0) {
+        layers.push(c);
+        opaque = c[3] >= 230;
+      }
+    } catch (e) {}
     for (let el = stack.length ? stack[0].parentElement : null; el && !opaque; el = el.parentElement) {
       opaque = add(el);
     }
     if (!opaque && document.body) opaque = add(document.body);
-    guessed = opaque && !inStack;
+    guessed = opaque;
+    return blend(layers);
+  };
+
+  // 위에서부터 쌓인 배경색들을 섞은 색. 맨 아래가 불투명하지 않으면 null.
+  const blend = (layers) => {
     const base = layers.pop();
     if (!base || base[3] < 230) return null;
     let [r, g, b] = base;
