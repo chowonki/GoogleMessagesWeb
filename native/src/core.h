@@ -72,7 +72,8 @@ bool IsAppUrl(const std::string& url);
 bool IsExternalUrl(const std::string& url);
 
 /// 페이지 제목 맨 앞의 "(3)" · "(9+)" 에서 안 읽은 개수를 읽는다. 없으면 0.
-int UnreadFromTitle(const std::string& title);
+/// [more]: 개수 뒤에 "+" 가 붙어 있었다 (그보다 많다)
+int UnreadFromTitle(const std::string& title, bool* more = nullptr);
 
 /// 0xRRGGBB 색이 어두운 색인지 (어두우면 그 위의 글자·아이콘을 밝게 그린다)
 bool IsDarkColor(uint32_t rgb);

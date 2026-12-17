@@ -856,6 +856,10 @@ bool WinToast::hideToast(_In_ INT64 id) {
     return false;
 }
 
+void WinToast::forget(_In_ INT64 id) {
+    _buffer.erase(id);
+}
+
 void WinToast::clear() {
     auto succeded = false;
     auto notify = notifier(&succeded);

@@ -3,6 +3,7 @@
 // 알림은 WinToast 라이브러리로 띄운다 (third_party/wintoast)
 #include "wintoastlib.h"
 
+#include <deque>
 #include <vector>
 
 using namespace WinToastLib;
@@ -135,7 +136,17 @@ void ToastShow(const std::wstring& title, const std::wstring& body, HWND window,
   toast.setTextField(title, WinToastTemplate::FirstLine);
   toast.setTextField(body, WinToastTemplate::SecondLine);
   // 알림을 띄우면 WinToast 가 handler 를 맡아 지운다
-  WinToast::instance()->showToast(toast, new ClickHandler(window, click_message, tag));
+  const INT64 id =
+      WinToast::instance()->showToast(toast, new ClickHandler(window, click_message, tag));
+  if (id < 0) return;
+  // WinToast 는 띄운 알림을 모두 붙잡아 둔다: 오래 켜 두면 끝없이 쌓이므로 최근 것만 둔다.
+  // (페이지도 최근 알림 50개만 기억해, 그보다 오래된 알림은 눌러도 그 대화를 열 수 없다)
+  static std::deque<INT64> recent;
+  recent.push_back(id);
+  while (recent.size() > 50) {
+    WinToast::instance()->forget(recent.front());
+    recent.pop_front();
+  }
 }
 
 }  // namespace gm

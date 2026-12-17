@@ -200,6 +200,8 @@ namespace WinToastLib {
         virtual bool initialize(_Out_opt_ WinToastError* error = nullptr);
         virtual bool isInitialized() const;
         virtual bool hideToast(_In_ INT64 id);
+        // (이 앱에서 더함) 알림 센터에서는 지우지 않고, 붙잡아 둔 알림 객체만 놓는다
+        void forget(_In_ INT64 id);
         virtual INT64 showToast(_In_ const WinToastTemplate& toast, _In_ IWinToastHandler* handler, _Out_opt_ WinToastError* error = nullptr);
         virtual void clear();
         virtual enum ShortcutResult createShortcut();

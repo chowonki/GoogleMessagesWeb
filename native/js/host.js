@@ -204,12 +204,14 @@
   // 지난번에 올렸을 때 열려 있지 않던 것이 열려 있으면 그것이 창 단추 위에 있다.
   let below = new Set();
   const checkTopLayer = () => {
-    if (!host || fullscreen()) return;
+    // 팝오버를 모르는 오래된 런타임에서는 할 일이 없다 (':popover-open' 도 쓸 수 없다)
+    if (!host || typeof host.showPopover !== 'function' || fullscreen()) return;
     let open = [];
+    let ours = false;
     try {
       open = [...document.querySelectorAll(':popover-open, dialog:modal')].filter((el) => el !== host);
+      ours = host.isConnected && host.matches(':popover-open');
     } catch (e) {}
-    const ours = host.isConnected && host.matches(':popover-open');
     const fresh = open.some((el) => !below.has(el));
     below = new Set(open);
     if (!ours || fresh) raise();
@@ -283,9 +285,14 @@
   const dragHeight = () =>
     headerHeight > 0 ? Math.min(72, Math.max(32, headerHeight)) : STRIP;
 
+  // 창 단추가 놓이는 너비: 문서에 세로 스크롤 막대가 있으면 그 너비를 뺀 화면 너비
+  // (position:fixed 인 창 단추는 스크롤 막대 왼쪽에 붙는다)
+  const viewWidth = () =>
+    (document.documentElement && document.documentElement.clientWidth) || window.innerWidth;
+
   const inDragSpan = (x) => {
     // 페이지가 아직 머리말을 알려 주지 않았으면 맨 위 띠 전체가 손잡이다
-    if (!pageReady) return x < window.innerWidth - BUTTON * NAMES.length;
+    if (!pageReady) return x < viewWidth() - BUTTON * NAMES.length;
     for (let i = 0; i + 1 < spans.length; i += 2) {
       if (x >= spans[i] && x < spans[i + 1]) return true;
     }
@@ -294,11 +301,14 @@
 
   // (x, y) 가 무엇을 하는 자리인지: 크기 조절 가장자리, 창 단추, 손잡이, 또는 페이지(null)
   const zoneAt = (x, y) => {
-    const width = window.innerWidth;
-    if (x < 0 || y < 0 || x >= width || fullscreen()) return null;
+    const full = window.innerWidth;
+    if (x < 0 || y < 0 || x >= full || fullscreen()) return null;
     if (!maximized && y < EDGE) {
-      return x < CORNER ? 'nw' : x >= width - CORNER ? 'ne' : 'n';
+      return x < CORNER ? 'nw' : x >= full - CORNER ? 'ne' : 'n';
     }
+    // 스크롤 막대 위는 페이지에 맡긴다
+    const width = viewWidth();
+    if (x >= width) return null;
     if (visible() && y < BUTTON && x >= width - BUTTON * NAMES.length) {
       return NAMES[Math.floor((x - (width - BUTTON * NAMES.length)) / BUTTON)];
     }

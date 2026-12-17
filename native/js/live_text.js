@@ -69,7 +69,7 @@
   } catch (e) {}
 
   const BUBBLE = 'mws-text-message-part .text-msg-content';
-  let entries = []; // { range, node, type, value }
+  let entries = []; // { range, node, bubble, type, value }
   const scanned = new WeakMap(); // 말풍선 → 마지막으로 읽은 글
 
   const scanBubble = (el) => {
@@ -89,7 +89,7 @@
         range.setStart(node, s);
         range.setEnd(node, e);
         highlight.add(range);
-        entries.push({ range, node, type, value });
+        entries.push({ range, node, bubble: el, type, value });
       }
     }
   };
@@ -101,6 +101,8 @@
     entries = entries.filter((x) => {
       if (x.node.isConnected) return true;
       highlight.delete(x.range);
+      // 말풍선은 그대로인데 글 조각만 같은 글로 바뀐 경우에도 다시 읽게 한다
+      scanned.delete(x.bubble);
       return false;
     });
     document.querySelectorAll(BUBBLE).forEach(scanBubble);
@@ -148,9 +150,26 @@
     }
     toastEl.textContent = message;
     if (!toastEl.isConnected) document.body.appendChild(toastEl);
+    // 사진 뷰어 같은 대화상자는 브라우저의 맨 위 층(top layer)에 그려져 z-index 와 상관없이
+    // 알림 문구를 덮는다. 문구도 그 층의 가장 위에 올린다.
+    if (typeof toastEl.showPopover === 'function') {
+      const s = toastEl.style;
+      s.top = 'auto'; s.right = 'auto'; s.margin = '0'; s.border = '0';
+      toastEl.setAttribute('popover', 'manual');
+      try {
+        if (toastEl.matches(':popover-open')) toastEl.hidePopover();
+        toastEl.showPopover();
+      } catch (e) {}
+    }
     toastEl.style.opacity = '1';
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastEl.style.opacity = '0'; }, 1800);
+    toastTimer = setTimeout(() => {
+      toastEl.style.opacity = '0';
+      // 사라지는 움직임(.2s)이 끝나면 맨 위 층에서 내린다
+      toastTimer = setTimeout(() => {
+        try { if (toastEl.matches(':popover-open')) toastEl.hidePopover(); } catch (e) {}
+      }, 250);
+    }, 1800);
   };
 
   const copy = (value) => {
@@ -522,6 +541,7 @@
     const layer = buildLayer(img, result);
     img.parentElement.appendChild(layer);
     layer.__gmKey = img.currentSrc || img.src;
+    layer.__gmImg = img;
     layers.set(img, layer);
     fitLayer(img, layer);
     resizeObserver.observe(img);
@@ -544,6 +564,8 @@
       ocrCache.set(key, result);
       queued.delete(img);
       if (img.isConnected && (img.currentSrc || img.src) === key) attach(img, result);
+      // 읽는 사이에 같은 img 가 다른 이미지로 바뀌었으면 새 이미지를 다시 읽는다
+      else if (img.isConnected) considerImage(img);
       refreshViewer(img);
     }
     ocrBusy = false;
@@ -588,6 +610,10 @@
   }, { rootMargin: '200px' });
 
   const scanImages = () => {
+    // 이미지 요소가 새 요소로 바뀌어 주인을 잃은 층은 치운다
+    document.querySelectorAll('.gm-ocr-layer').forEach((layer) => {
+      if (!layer.__gmImg || !layer.__gmImg.isConnected) layer.remove();
+    });
     if (!hasOcr()) return;
     document.querySelectorAll(VIEWER_IMG_SELECTOR).forEach((img) => {
       visibility.observe(img);

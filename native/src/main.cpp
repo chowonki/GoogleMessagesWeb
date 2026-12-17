@@ -15,6 +15,7 @@
 #include <shellscalingapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <sddl.h>
 #include <wrl.h>
 
 #include <algorithm>
@@ -53,6 +54,9 @@ const wchar_t kPipePrefix[] = L"\\\\.\\pipe\\google_messages_web_single_instance
 
 const wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const wchar_t kRunName[] = L"GoogleMessagesWeb";
+// 작업 관리자(시작 앱)에서 켜고 끈 기록. 끄면 Run 값은 그대로 두고 여기에 꺼짐을 적는다.
+const wchar_t kStartupApprovedKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 
 // 창 단추 세 개의 너비 (host.js 의 BUTTON × 3). 페이지는 머리말 오른쪽 끝을 이만큼 비워 둔다.
 const int kCaptionWidth = 90;
@@ -320,7 +324,9 @@ bool g_quitting = false;
 bool g_maximized = false;
 bool g_show_maximized = false;  // 숨긴 채로 시작했다: 처음 보일 때 최대화한다
 bool g_tray_added = false;
-int g_unread = 0;
+HMONITOR g_zoom_monitor = nullptr;  // 최대화한 창의 여백(작업 표시줄 자동 숨김)을 맞춘 모니터
+int g_unread = 0;               // 안 읽은 개수. 제목이 "(9+)" 이면 10 (9개보다 많다)
+std::wstring g_unread_text;     // 사람에게 보이는 개수: "3", "9+"
 int g_badge_shown = 0;
 uint32_t g_chrome_color = 0xFFFFFF;  // 페이지 머리말의 배경색 (0xRRGGBB)
 double g_header_height = 0;
@@ -440,14 +446,26 @@ void AllowDarkMenus() {
 
 // ───────── 자동 실행 (현재 사용자 레지스트리 Run 키) ─────────
 bool AutostartEnabled() {
-  return ::RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunName, RRF_RT_REG_SZ, nullptr,
-                        nullptr, nullptr) == ERROR_SUCCESS;
+  if (::RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunName, RRF_RT_REG_SZ, nullptr, nullptr,
+                     nullptr) != ERROR_SUCCESS) {
+    return false;
+  }
+  // 작업 관리자에서 껐으면 Run 값이 남아 있어도 켜지지 않는다 (첫 바이트가 홀수면 꺼짐)
+  BYTE state[64] = {};
+  DWORD size = sizeof state;
+  if (::RegGetValueW(HKEY_CURRENT_USER, kStartupApprovedKey, kRunName, RRF_RT_REG_BINARY,
+                     nullptr, state, &size) == ERROR_SUCCESS &&
+      size > 0 && (state[0] & 1)) {
+    return false;
+  }
+  return true;
 }
 
 std::wstring AutostartCommand() { return L"\"" + ExePath() + L"\" --hidden"; }
 
 /// 성공하면 true. 자동 실행으로 켜질 때는 창 없이 트레이에만 뜬다(--hidden).
-bool SetAutostart(bool on) {
+/// [approve]: 작업 관리자에서 꺼 둔 기록도 지운다 (사용자가 메뉴에서 직접 켤 때)
+bool SetAutostart(bool on, bool approve = true) {
   HKEY key = nullptr;
   if (::RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key) !=
       ERROR_SUCCESS) {
@@ -463,6 +481,9 @@ bool SetAutostart(bool on) {
     status = ::RegDeleteValueW(key, kRunName);
   }
   ::RegCloseKey(key);
+  if (on && approve && status == ERROR_SUCCESS) {
+    ::RegDeleteKeyValueW(HKEY_CURRENT_USER, kStartupApprovedKey, kRunName);
+  }
   return status == ERROR_SUCCESS;
 }
 
@@ -480,7 +501,8 @@ void RefreshAutostart() {
   const DWORD n = ::GetTempPathW(MAX_PATH, temp);
   const std::wstring exe = ExePath();
   if (n > 0 && n < MAX_PATH && _wcsnicmp(exe.c_str(), temp, n) == 0) return;
-  SetAutostart(true);
+  // (경로만 고친다: 작업 관리자에서 꺼 둔 것을 켜지는 않는다)
+  SetAutostart(true, false);
 }
 
 // ───────── 창 위치 ─────────
@@ -488,17 +510,33 @@ void RefreshAutostart() {
 void SaveBounds() {
   // (숨긴 채로 시작해 아직 최대화하지 않은 창의 크기는 저장하지 않는다)
   if (!g_hwnd || g_show_maximized || ::IsIconic(g_hwnd)) return;
+  // 화면의 실제 픽셀 좌표 그대로 저장한다. 배율이 다른 모니터가 여러 대여도 같은 자리로 돌아온다.
+  // (예전의 x·y·w·h 는 배율을 뺀 값이라, 모니터마다 배율이 다르면 정확히 되돌릴 수 없었다)
+  auto save_rect = [](const RECT& r) {
+    gm::Json bounds = gm::Json::Array();
+    for (LONG v : {r.left, r.top, r.right, r.bottom}) bounds.push(gm::Json::Number(v));
+    g_settings.Set("bounds", std::move(bounds));
+  };
   if (::IsZoomed(g_hwnd)) {
     g_settings.Set("maximized", gm::Json::Bool(true));
+    // 최대화를 풀었을 때의 자리도 저장한다. 최대화한 채 다른 모니터로 옮겼으면 이 자리도 그
+    // 모니터로 옮겨져 있어, 다음에 켤 때도 그 모니터에서 최대화된다.
+    WINDOWPLACEMENT placement = {sizeof placement};
+    if (::GetWindowPlacement(g_hwnd, &placement)) {
+      // 작업 영역 기준 좌표다: 화면 좌표로 바꾼다
+      RECT r = placement.rcNormalPosition;
+      MONITORINFO info = {sizeof info};
+      if (::GetMonitorInfoW(::MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &info)) {
+        ::OffsetRect(&r, info.rcWork.left - info.rcMonitor.left,
+                     info.rcWork.top - info.rcMonitor.top);
+      }
+      if (r.right > r.left && r.bottom > r.top) save_rect(r);
+    }
   } else {
     RECT r;
     if (!::GetWindowRect(g_hwnd, &r)) return;
     g_settings.Set("maximized", gm::Json::Bool(false));
-    // 화면의 실제 픽셀 좌표 그대로 저장한다. 배율이 다른 모니터가 여러 대여도 같은 자리로 돌아온다.
-    // (예전의 x·y·w·h 는 배율을 뺀 값이라, 모니터마다 배율이 다르면 정확히 되돌릴 수 없었다)
-    gm::Json bounds = gm::Json::Array();
-    for (LONG v : {r.left, r.top, r.right, r.bottom}) bounds.push(gm::Json::Number(v));
-    g_settings.Set("bounds", std::move(bounds));
+    save_rect(r);
   }
   g_settings.Save();
 }
@@ -611,7 +649,7 @@ void ApplyBadge(bool force) {
                    ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON),
                    LR_DEFAULTCOLOR));
   if (!icon) return;
-  const std::wstring tip = L"안 읽은 메시지 " + std::to_wstring(g_unread) + L"개";
+  const std::wstring tip = L"안 읽은 메시지 " + g_unread_text + L"개";
   if (SUCCEEDED(g_taskbar->SetOverlayIcon(g_hwnd, icon, tip.c_str()))) {
     g_badge_shown = g_unread;
   }
@@ -646,8 +684,7 @@ void UpdateTray(bool add) {
                    ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON),
                    LR_DEFAULTCOLOR | LR_SHARED));
   const std::wstring tip =
-      g_unread > 0 ? std::wstring(kAppName) + L" - 안 읽은 메시지 " +
-                         std::to_wstring(g_unread) + L"개"
+      g_unread > 0 ? std::wstring(kAppName) + L" - 안 읽은 메시지 " + g_unread_text + L"개"
                    : std::wstring(kAppName);
   ::lstrcpynW(data.szTip, tip.c_str(), ARRAYSIZE(data.szTip));
   if (add || !g_tray_added) {
@@ -858,10 +895,14 @@ void SetClipboardText(const std::wstring& text) {
 }
 
 void OnTitle(const std::wstring& title) {
-  const int count = gm::UnreadFromTitle(Narrow(title));
+  bool more = false;
+  const int shown = gm::UnreadFromTitle(Narrow(title), &more);
+  // "(9+)": 9개보다 많다 (배지는 9+ 로 보인다)
+  const int count = more ? shown + 1 : shown;
   if (count == g_unread) return;
   if (count > g_unread) Flash();
   g_unread = count;
+  g_unread_text = std::to_wstring(shown) + (more ? L"+" : L"");
   UpdateTray(false);
   ApplyBadge(false);
 }
@@ -872,6 +913,8 @@ void OnPageChrome(const gm::Json& args) {
   if (!args.at(0).is_number() || !args.at(1).is_number()) return;
   const uint32_t color = static_cast<uint32_t>(args.at(0).as_number()) & 0xFFFFFF;
   const double height = args.at(1).as_number();
+  // 사진 뷰어 같은 것이 머리말을 덮고 있다: 그 색(어두운 막)은 지금만 쓰고 저장하지 않는다
+  const bool covered = args.at(4).as_bool();
   if (g_tracing) {
     std::string spans;
     for (const auto& x : args.at(2).items()) {
@@ -879,14 +922,16 @@ void OnPageChrome(const gm::Json& args) {
     }
     Trace("page chrome: color=" + std::to_string(color) +
           " header=" + std::to_string(static_cast<int>(height)) +
-          " splash=" + (args.at(3).as_bool() ? "1" : "0") + " spans=" + spans);
+          " splash=" + (args.at(3).as_bool() ? "1" : "0") +
+          " covered=" + (covered ? "1" : "0") + " spans=" + spans);
   }
   if (color == g_chrome_color && height == g_header_height) return;
   const bool was_dark = gm::IsDarkColor(g_chrome_color);
   const bool color_changed = color != g_chrome_color;
   g_chrome_color = color;
   g_header_height = height;
-  SavePageChrome();
+  // 다음에 켤 때의 바탕색은 머리말 색이어야 한다
+  if (!covered) SavePageChrome();
   if (color_changed) ApplyBackground();
   if (gm::IsDarkColor(color) != was_dark) ApplyFrameBrightness();
 }
@@ -1101,7 +1146,7 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
               if (status != COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN) {
                 ShowLoadError(status);
               } else {
-                // 서버가 오류로 답했다(HTTP 4xx·5xx): 서버의 화면은 그대로 두고,
+                // 서버가 오류로 답했으면(HTTP 4xx·5xx) 서버의 화면은 그대로 두고,
                 // 서버 오류(5xx)이거나 이미 다시 불러오는 중이면 계속 다시 불러온다
                 int http = 0;
                 ComPtr<ICoreWebView2NavigationCompletedEventArgs2> args2;
@@ -1109,7 +1154,13 @@ void OnControllerCreated(ICoreWebView2Controller* controller) {
                   args2->get_HttpStatusCode(&http);
                 }
                 Trace("navigation completed: http=" + std::to_string(http));
-                if (http >= 500 || g_retry_delay) ScheduleReload();
+                if (http == 0) {
+                  // 서버의 답이 없다: WebView2 가 따로 나누지 않은 연결 오류다
+                  // (네트워크가 바뀜, 프록시·보안 연결 실패 등). 다른 연결 오류처럼 다룬다.
+                  ShowLoadError(status);
+                } else if (http >= 500 || g_retry_delay) {
+                  ScheduleReload();
+                }
               }
             }
             return S_OK;
@@ -1427,6 +1478,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
     case WM_NCCALCSIZE: {
       // 제목 표시줄을 없앤다: 왼쪽·오른쪽·아래 테두리는 기본대로 두고 위쪽만 창 끝까지 쓴다
       RECT* rect = reinterpret_cast<RECT*>(lparam);
+      const RECT proposed = *rect;  // 새 창 자리 (화면 좌표)
       const LONG top = rect->top;
       const LRESULT result = ::DefWindowProcW(hwnd, message, wparam, lparam);
       rect->top = top;
@@ -1435,6 +1487,25 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         const UINT dpi = ::GetDpiForWindow(hwnd);
         rect->top += ::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) +
                      ::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        // 작업 표시줄을 자동으로 숨기면 최대화한 창이 화면을 빈틈없이 덮어 전체 화면 앱으로
+        // 여겨지고, 마우스를 가장자리로 가져가도 작업 표시줄이 나오지 않는다.
+        // 작업 표시줄이 숨어 있는 쪽을 2픽셀 비워 둔다.
+        // (창이 옮겨 갈 모니터: 아직 창은 예전 자리에 있으므로 새 자리로 찾는다)
+        const HMONITOR monitor = ::MonitorFromRect(&proposed, MONITOR_DEFAULTTONEAREST);
+        g_zoom_monitor = monitor;
+        MONITORINFO info = {sizeof info};
+        if (::GetMonitorInfoW(monitor, &info)) {
+          for (UINT edge : {ABE_BOTTOM, ABE_TOP, ABE_LEFT, ABE_RIGHT}) {
+            APPBARDATA bar = {sizeof bar};
+            bar.uEdge = edge;
+            bar.rc = info.rcMonitor;
+            if (!::SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar)) continue;
+            if (edge == ABE_BOTTOM) rect->bottom -= 2;
+            else if (edge == ABE_TOP) rect->top += 2;
+            else if (edge == ABE_LEFT) rect->left += 2;
+            else rect->right -= 2;
+          }
+        }
       }
       return wparam ? 0 : result;
     }
@@ -1476,6 +1547,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       // 창이 보이거나 숨겨질 때 (WM_SHOWWINDOW 는 SW_SHOWNORMAL 등에서는 오지 않는다)
       const WINDOWPOS* pos = reinterpret_cast<const WINDOWPOS*>(lparam);
       if (pos->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) SyncWebViewVisibility();
+      // 최대화한 채 다른 모니터로 옮겼는데 크기가 같으면 WM_NCCALCSIZE 가 오지 않는다:
+      // 작업 표시줄 자동 숨김 여백을 새 모니터에 맞게 다시 계산하게 한다
+      static bool refreshing = false;
+      if (!refreshing && ::IsZoomed(hwnd) &&
+          ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != g_zoom_monitor) {
+        refreshing = true;
+        ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                       SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                           SWP_NOACTIVATE);
+        refreshing = false;
+      }
       break;  // WM_SIZE·WM_MOVE 를 받도록 기본 처리로 넘긴다
     }
 
@@ -1719,36 +1801,106 @@ bool HandOffToRunningInstance(const std::vector<std::wstring>& args) {
   return false;
 }
 
-/// 나중에 실행된 앱이 넘기는 인자를 받는다
-DWORD WINAPI PipeServer(LPVOID) {
-  for (;;) {
-    HANDLE pipe = ::CreateNamedPipeW(
-        PipeName().c_str(), PIPE_ACCESS_INBOUND,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-        PIPE_UNLIMITED_INSTANCES, 0, 4096, 0, nullptr);
-    if (pipe == INVALID_HANDLE_VALUE) {
-      ::Sleep(1000);
-      continue;
+/// 통로의 보안 설정: 이 사용자와 시스템만 열 수 있다. (기본 설정은 누구나 읽기로 열 수 있어,
+/// 다른 사용자가 통로를 붙잡고 있으면 두 번째 실행이 앱을 찾지 못한다)
+PSECURITY_DESCRIPTOR PipeSecurity() {
+  static PSECURITY_DESCRIPTOR descriptor = []() -> PSECURITY_DESCRIPTOR {
+    PSECURITY_DESCRIPTOR result = nullptr;
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) return nullptr;
+    DWORD size = 0;
+    ::GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    std::vector<BYTE> buffer(size);
+    LPWSTR sid = nullptr;
+    if (size > 0 && ::GetTokenInformation(token, TokenUser, buffer.data(), size, &size) &&
+        ::ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid,
+                                 &sid)) {
+      const std::wstring sddl = L"D:P(A;;GA;;;" + std::wstring(sid) + L")(A;;GA;;;SY)";
+      ::LocalFree(sid);
+      if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+              sddl.c_str(), SDDL_REVISION_1, &result, nullptr)) {
+        result = nullptr;
+      }
     }
-    if (::ConnectNamedPipe(pipe, nullptr) || ::GetLastError() == ERROR_PIPE_CONNECTED) {
-      std::string text;
-      char buf[1024];
+    ::CloseHandle(token);
+    return result;
+  }();
+  return descriptor;
+}
+
+/// 통로를 하나 연다. [first]: 이 이름의 통로가 아직 없어야 한다 (남이 먼저 만든 통로는 쓰지 않는다)
+HANDLE CreatePipeInstance(bool first) {
+  SECURITY_ATTRIBUTES security = {sizeof security};
+  security.lpSecurityDescriptor = PipeSecurity();
+  return ::CreateNamedPipeW(
+      PipeName().c_str(), PIPE_ACCESS_INBOUND | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+      PIPE_UNLIMITED_INSTANCES, 0, 4096, 0,
+      security.lpSecurityDescriptor ? &security : nullptr);
+}
+
+/// 연결된 상대가 보낸 것을 읽는다. 상대는 보내자마자 닫는다. 보내지도 닫지도 않는 상대에
+/// 묶여 있지 않게 2초만 기다린다.
+std::string ReadPipeMessage(HANDLE pipe) {
+  std::string text;
+  char buf[1024];
+  const ULONGLONG deadline = ::GetTickCount64() + 2000;
+  while (text.size() < 65536) {
+    DWORD available = 0;
+    if (!::PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) {
+      // 상대가 닫았다: 남은 것을 마저 읽는다 (상대가 없으므로 막히지 않는다)
       DWORD n = 0;
-      while (text.size() < 65536 && ::ReadFile(pipe, buf, sizeof buf, &n, nullptr) &&
-             n > 0) {
+      while (text.size() < 65536 && ::ReadFile(pipe, buf, sizeof buf, &n, nullptr) && n > 0) {
         text.append(buf, n);
       }
-      bool quit = false;
-      gm::Json args;
-      if (gm::Json::Parse(text, &args) && args.is_array()) {
-        for (const auto& arg : args.items()) {
-          if (arg.as_string() == "--quit") quit = true;
-        }
-      }
-      ::PostMessageW(g_hwnd, WM_APP_SECOND_INSTANCE, quit ? 1 : 0, 0);
+      break;
     }
+    if (available == 0) {
+      if (::GetTickCount64() >= deadline) break;
+      ::Sleep(10);
+      continue;
+    }
+    DWORD n = 0;
+    const DWORD want = std::min<DWORD>(available, static_cast<DWORD>(sizeof buf));
+    if (!::ReadFile(pipe, buf, want, &n, nullptr) || n == 0) {
+      break;
+    }
+    text.append(buf, n);
+  }
+  return text;
+}
+
+/// 나중에 실행된 앱이 넘기는 인자를 받는다
+DWORD WINAPI PipeServer(LPVOID) {
+  HANDLE pipe = INVALID_HANDLE_VALUE;
+  for (;;) {
+    if (pipe == INVALID_HANDLE_VALUE) {
+      pipe = CreatePipeInstance(true);
+      if (pipe == INVALID_HANDLE_VALUE) {
+        // (다시 시작하는 중이라 예전 프로세스의 통로가 아직 남아 있을 수 있다)
+        ::Sleep(1000);
+        continue;
+      }
+    }
+    // (ERROR_PIPE_CONNECTED: 부르기 전에 이미 연결됐다. ERROR_NO_DATA: 그사이 보내고 닫았다)
+    const bool connected = ::ConnectNamedPipe(pipe, nullptr) ||
+                           ::GetLastError() == ERROR_PIPE_CONNECTED ||
+                           ::GetLastError() == ERROR_NO_DATA;
+    // 다음 상대를 받을 통로를 먼저 열어 둔다 (이름이 비는 틈이 없게)
+    HANDLE next = CreatePipeInstance(false);
+    std::string text;
+    if (connected) text = ReadPipeMessage(pipe);
     ::DisconnectNamedPipe(pipe);
     ::CloseHandle(pipe);
+    pipe = next;
+
+    gm::Json args;
+    if (!connected || !gm::Json::Parse(text, &args) || !args.is_array()) continue;
+    bool quit = false;
+    for (const auto& arg : args.items()) {
+      if (arg.as_string() == "--quit") quit = true;
+    }
+    ::PostMessageW(g_hwnd, WM_APP_SECOND_INSTANCE, quit ? 1 : 0, 0);
   }
 }
 
@@ -1825,7 +1977,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ wchar_t*
   g_close_to_tray = g_settings.GetBool("closeToTray", true);
   g_always_on_top = g_settings.GetBool("alwaysOnTop", false);
   g_autostart = AutostartEnabled();
-  if (g_autostart) RefreshAutostart();
+  // (작업 관리자에서 꺼 둔 동안에도 경로는 고쳐 둔다: 나중에 다시 켜면 이 파일이 실행된다)
+  RefreshAutostart();
   // (시험용: 기록을 켰을 때만, 처음 여는 주소를 바꿔 오류 화면을 볼 수 있다)
   if (g_tracing && !EnvVar(L"GM_TRACE_URL").empty()) g_first_url = EnvVar(L"GM_TRACE_URL");
   LoadPageChrome();
